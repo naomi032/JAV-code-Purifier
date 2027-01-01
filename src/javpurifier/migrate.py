@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .core.models import CustomRule, Options, normalize_custom_rules
+from .paths import normalize_path
 from .storage.store import Store
 
 
@@ -68,8 +69,12 @@ def _parse_config(path: Path) -> Optional[str]:
 
 
 def import_legacy(store: Store, legacy_dir: str, overwrite_settings: bool = False) -> Dict[str, Any]:
-    folder = Path(os.path.expandvars(str(legacy_dir))).expanduser()
-    if not folder.is_dir():
+    folder = normalize_path(legacy_dir)
+    try:
+        folder_ok = folder.is_dir()
+    except OSError as exc:
+        raise MigrationError(f"无法读取旧版目录: {exc}")
+    if not folder_ok:
         raise MigrationError(f"旧版目录不存在: {folder}")
     present = [name for name in LEGACY_FILES if (folder / name).is_file()]
     if not present:
@@ -77,7 +82,7 @@ def import_legacy(store: Store, legacy_dir: str, overwrite_settings: bool = Fals
             "该目录中没有找到旧版数据文件（config.ini / state.json / custom_rules.json / history.json）"
         )
 
-    folder_key = str(folder.resolve())
+    folder_key = str(normalize_path(folder))
     already = store.get_setting("legacy_imports", [])
     if not isinstance(already, list):
         already = []

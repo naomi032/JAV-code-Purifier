@@ -37,6 +37,7 @@ from ..core.planner import build_plan
 from ..core.rules import rename_entry
 from ..core.scanner import natural_key
 from ..operations import OperationError, apply_plan, undo_batch
+from ..paths import call_with_volume_retry, friendly_path_error, normalize_path
 from ..storage.store import Store
 
 MAX_BODY_BYTES = 4 * 1024 * 1024
@@ -124,20 +125,16 @@ def _root_entries() -> Dict[str, Any]:
 
 def _list_directories(raw: Optional[str]) -> Dict[str, Any]:
     raw = (raw or "").strip()
-    path = Path(os.path.expandvars(raw)).expanduser() if raw else Path.home()
-    try:
-        resolved = path.resolve(strict=True)
-    except FileNotFoundError:
-        raise ApiError(404, "not_found", f"文件夹不存在: {path}")
-    except OSError as exc:
-        raise ApiError(400, "bad_path", f"无法访问该路径: {exc}")
-    if not resolved.is_dir():
-        raise ApiError(400, "not_a_folder", f"不是文件夹: {resolved}")
+    # Never Path.resolve() here: CloudDrive/115 mounts can list directories
+    # normally while resolve() raises WinError 1005. normalize_path only
+    # normalises the string and scandir is retried briefly for transient
+    # "volume not ready" errors.
+    path = normalize_path(raw) if raw else normalize_path(Path.home())
 
     entries: List[Dict[str, Any]] = []
     truncated = False
     try:
-        with os.scandir(resolved) as iterator:
+        with call_with_volume_retry(lambda: os.scandir(path)) as iterator:
             for item in iterator:
                 name = item.name
                 if name.startswith(".") or name.casefold() in {"system volume information", "$recycle.bin"}:
@@ -148,30 +145,45 @@ def _list_directories(raw: Optional[str]) -> Dict[str, Any]:
                 except OSError:
                     continue
                 entries.append({"name": name, "path": str(Path(item.path))})
+    except FileNotFoundError:
+        raise ApiError(404, "not_found", f"文件夹不存在: {path}")
+    except NotADirectoryError:
+        raise ApiError(400, "not_a_folder", f"不是文件夹: {path}")
     except PermissionError:
-        raise ApiError(403, "permission", f"没有权限读取该文件夹: {resolved}")
+        raise ApiError(403, "permission", f"没有权限读取该文件夹: {path}")
+    except OSError as exc:
+        raise ApiError(503, "path_unavailable", friendly_path_error(exc, path))
+
     entries.sort(key=lambda entry: natural_key(entry["name"]))
     if len(entries) > 500:
         entries = entries[:500]
         truncated = True
-    parent = str(resolved.parent) if resolved.parent != resolved else None
-    return {"path": str(resolved), "parent": parent, "is_root": parent is None, "entries": entries, "truncated": truncated}
+    parent = str(path.parent) if path.parent != path else None
+    return {"path": str(path), "parent": parent, "is_root": parent is None, "entries": entries, "truncated": truncated}
 
 
 def _open_in_file_manager(path_value: str) -> None:
+    target = normalize_path(path_value)
     try:
-        target = Path(os.path.expandvars(path_value)).expanduser().resolve(strict=True)
-    except FileNotFoundError:
-        raise ApiError(404, "not_found", f"路径不存在: {path_value}")
-    if not target.is_dir():
-        target = target.parent
+        exists = target.exists()
+    except OSError as exc:
+        raise ApiError(503, "path_unavailable", friendly_path_error(exc, target))
+    if not exists:
+        raise ApiError(404, "not_found", f"路径不存在: {target}")
+    try:
+        if target.is_dir():
+            directory = target
+        else:
+            directory = target.parent
+    except OSError:
+        directory = target.parent
     try:
         if os.name == "nt":
-            os.startfile(str(target))  # type: ignore[attr-defined]
+            os.startfile(str(directory))  # type: ignore[attr-defined]
         elif sys.platform == "darwin":
-            subprocess.Popen(["open", str(target)])
+            subprocess.Popen(["open", str(directory)])
         else:
-            subprocess.Popen(["xdg-open", str(target)])
+            subprocess.Popen(["xdg-open", str(directory)])
     except Exception as exc:  # noqa: BLE001
         raise ApiError(500, "open_failed", f"无法打开文件夹: {exc}")
 
@@ -295,6 +307,10 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
             self._send_api_error(ApiError(400, "not_a_folder", str(error)))
         except PermissionError as error:
             self._send_api_error(ApiError(403, "permission", str(error)))
+        except OSError as error:
+            # Unavailable / not-yet-mounted volumes (e.g. CloudDrive WinError
+            # 1005), broken network drives, etc.
+            self._send_api_error(ApiError(503, "path_unavailable", friendly_path_error(error)))
         except ValueError as error:
             self._send_api_error(ApiError(400, "bad_request", str(error)))
         except Exception:  # noqa: BLE001

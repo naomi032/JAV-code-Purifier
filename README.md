@@ -17,7 +17,7 @@
 | beta 单文件 2798 行，缺依赖清单，含未实现按钮和提权删除 | 只保留可验证的核心能力，去掉破坏性功能，其余归档到 `legacy/v1/` |
 | 历史只有 `[旧名, 新名]`，撤销依赖“当前选中的文件夹” | SQLite 批次历史记录目录、时间、每条路径；严格后进先出撤销 |
 | 没有冲突检测，可能重名、失败或互相覆盖 | 计划阶段检测目标已存在、多个项目同名、非法/保留名 |
-| README 引用了不存在的 `requirements.txt` 与 `LICENSE` | 真的没有第三方依赖；MIT `LICENSE` 已补齐；69 项自动化测试 |
+| README 引用了不存在的 `requirements.txt` 与 `LICENSE` | 真的没有第三方依赖；MIT `LICENSE` 已补齐；79 项自动化测试 |
 
 ## 特性
 
@@ -57,6 +57,17 @@ macOS / Linux：
 ```text
 python run.py serve --port 8765 --no-browser
 ```
+
+设置并记住默认整理的文件夹（下次启动自动打开；之后在界面里选择文件夹也会自动记住）：
+
+```text
+python run.py serve --folder "L:\115\集散"
+```
+
+> **CloudDrive / 115 网盘 / 网络磁盘**：这类虚拟卷可以正常列出目录，但 `Path.resolve()` 可能报
+> `[WinError 1005] 此卷不包含可识别的文件系统`。v2 已不再对用户路径调用 `resolve()`（改用词法规范化），
+> 并在首次读取时对“卷暂时未就绪”自动重试最多 3 次。如果仍提示该错误，请先在文件资源管理器中打开一次
+> 对应盘符、确认挂载完成，然后重试。`--folder` 指定的目录必须当前可读才会写入默认值。
 
 > Windows 若提示找不到 `python`，请直接用 `py -3 run.py`；`run.cmd` 也会在找不到 `python` 时自动尝试 `py -3`。也可以在安装 Python 时勾选 “Add python.exe to PATH”。`run.cmd` 支持通过环境变量 `PYTHON` 指定解释器。
 
@@ -164,7 +175,7 @@ src/javpurifier/
 ├─ paths.py              数据目录解析
 ├─ web/server.py         本地 HTTP 服务与 JSON API
 └─ web/static/           index.html、app.css、JS 模块（无构建步骤）
-tests/                   规则 / 计划 / 历史 / API / 迁移测试（69 项）
+tests/                   规则 / 计划 / 历史 / API / 迁移 / 路径与盘符测试（79 项）
 docs/                    架构、规则、迁移、截图
 legacy/v1/               原始四个 Python 文件与 README（归档，不参与运行）
 ```

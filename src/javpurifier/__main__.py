@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import datetime
 from typing import List, Optional
@@ -18,7 +19,7 @@ from . import migrate as migrate_module
 from .core.models import Options, Scope
 from .core.planner import build_plan
 from .operations import OperationError, apply_plan, undo_batch
-from .paths import default_db_path
+from .paths import call_with_volume_retry, default_db_path, friendly_path_error, normalize_path
 from .storage.store import Store
 from .web.server import run_server
 
@@ -118,6 +119,11 @@ def build_parser() -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="启动本地 Web 界面（默认命令）")
     serve.add_argument("--port", type=int, default=0, help="端口，0 表示自动选择空闲端口")
     serve.add_argument("--no-browser", action="store_true", help="启动后不自动打开浏览器")
+    serve.add_argument(
+        "--folder",
+        default=None,
+        help="设置默认整理的文件夹并记住它（例如 --folder \"L:\\115\\集散\"）；下次启动会自动打开",
+    )
 
     plan = sub.add_parser("plan", help="预览重命名计划（不会修改文件）")
     plan.add_argument("folder")
@@ -152,7 +158,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     command = args.command or "serve"
 
     if command == "serve":
-        return run_server(_store(), port=getattr(args, "port", 0), open_browser=not getattr(args, "no_browser", False))
+        store = _store()
+        folder_arg = getattr(args, "folder", None)
+        if folder_arg:
+            candidate = normalize_path(folder_arg)
+            try:
+                # Touch the directory once (with brief retry for CloudDrive /
+                # network mounts) so an unusable default is reported clearly.
+                with call_with_volume_retry(lambda: os.scandir(candidate)) as iterator:
+                    next(iterator, None)
+            except OSError as error:
+                print(f"无法设置默认文件夹：{friendly_path_error(error, candidate)}", file=sys.stderr)
+                return 1
+            store.set_setting("last_folder", str(candidate))
+            print(f"默认文件夹已设置为：{candidate}")
+        return run_server(store, port=getattr(args, "port", 0), open_browser=not getattr(args, "no_browser", False))
 
     store = _store()
     try:
@@ -231,8 +251,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         message = getattr(error, "message", str(error))
         print(f"错误: {message}", file=sys.stderr)
         return 1
-    except (FileNotFoundError, NotADirectoryError, PermissionError) as error:
-        print(f"错误: {error}", file=sys.stderr)
+    except OSError as error:
+        print(f"错误: {friendly_path_error(error)}", file=sys.stderr)
         return 1
     except ValueError as error:
         print(f"错误: {error}", file=sys.stderr)

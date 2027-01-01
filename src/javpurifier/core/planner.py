@@ -34,6 +34,7 @@ from .models import (
     Scope,
     Status,
 )
+from ..paths import normalize_path
 from .rules import rename_entry, validate_target_name
 from .scanner import scan_folder
 
@@ -78,7 +79,10 @@ def build_plan(
     scope = Scope.parse(scope)
     if scope is Scope.FOLDERS:
         recursive = False
-    resolved = Path(folder).expanduser().resolve()
+    # Do NOT use Path.resolve() here: CloudDrive / network volumes can list
+    # reliably while resolve() fails with WinError 1005. normalize_path only
+    # performs lexical normalisation (abspath + normpath).
+    resolved = normalize_path(folder)
     scan_result = scan_folder(resolved, scope, recursive)
     return plan_entries(
         resolved,

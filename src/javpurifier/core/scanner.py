@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import List, Union
 
+from ..paths import call_with_volume_retry, normalize_path
 from .models import Entry, ScanResult, Scope
 
 MAX_ITEMS = 5000
@@ -49,12 +50,21 @@ def scan_folder(
       is intentionally not attempted for safety.
     """
 
-    root = Path(folder).expanduser()
+    root = normalize_path(folder)
     if not root.exists():
         raise FileNotFoundError(f"文件夹不存在: {root}")
     if not root.is_dir():
         raise NotADirectoryError(f"不是文件夹: {root}")
     scope = Scope.parse(scope)
+
+    # Cloud-drive mounts can return a transient WinError 1005 on the very
+    # first directory open. Probe (and retry) once before the real scan so the
+    # user's configured default folder works without manual warm-up.
+    def _probe() -> None:
+        with os.scandir(root) as iterator:
+            next(iterator, None)
+
+    call_with_volume_retry(_probe)
 
     entries: List[Entry] = []
     truncated = False

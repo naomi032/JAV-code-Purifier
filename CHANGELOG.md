@@ -18,7 +18,7 @@
 - 旧版数据迁移：导入 `config.ini`、`state.json`、`custom_rules.json` 和两种格式的 `history.json`；旧历史作为不可撤销的存档批次；重复导入防护。
 - 工程化：`pyproject.toml`、`run.py` / `run.cmd` / `run.sh` 零安装启动器、MIT `LICENSE`、`.gitignore`、`.gitattributes`、GitHub Actions CI（Ubuntu / Windows × Python 3.9 / 3.12 / 3.13，以及 wheel 构建冒烟代理）。
 - 文档：重写 `README.md`；新增 `docs/ARCHITECTURE.md`、`docs/RULES.md`、`docs/MIGRATION.md` 与界面截图。
-- 测试：69 项标准库 `unittest`，覆盖规则、计划、历史 / 撤销、HTTP API 安全与迁移。
+- 测试：79 项标准库 `unittest`，覆盖规则、计划、历史 / 撤销、HTTP API 安全、迁移，以及路径规范化、虚拟卷重试与 `serve --folder` 默认目录。
 
 ### Changed
 
@@ -44,6 +44,8 @@
 - 名称冲突、批内重名与非法名称在应用前即可见；不再静默失败或互相覆盖。
 - 撤销不再依赖“当前选中文件夹”，历史记录目录、时间与批次；跨批次严格后进先出。
 - 大小写只有差异的重命名在 Windows / macOS 上可靠完成。
+- **CloudDrive / 115 网盘等虚拟卷报 `WinError 1005`**：不再对用户路径调用 `Path.resolve()`（CloudDrive 可正常列目录，但 `resolve()` 会报“此卷不包含可识别的文件系统”）；目录浏览、扫描计划、文件夹选择器与“打开文件夹”均改用词法规范化 `normalize_path()`，并对暂时未就绪的卷自动重试最多 3 次；仍不可用时返回包含处理建议的中文提示，而不是原始异常或 500。
+- 新增 `serve --folder "L:\115\集散"`：设置并记住默认整理的文件夹（下次启动自动打开），无效目录不会覆盖已有默认值。
 - `FHD1080p`、`x264`、`MP4`、`S01E01` 等技术词不会被误识别成番号。
 - 旧规则的 `\d{1,4}` 截断导致 4 位数字丢失、多个番号被合并为同一个目标的问题。
 - Windows 上 SQLite 连接未关闭导致 WAL 文件占用与临时目录清理失败的问题（连接现在用完即关）。
