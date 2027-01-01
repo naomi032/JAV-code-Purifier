@@ -12,7 +12,7 @@
 
 ### Fixed
 
-- **浏览器启动失败 `BrowserType.launch: EPERM: operation not permitted, mkdtemp`**：MDCx 子进程现在使用应用数据目录下的 `mdcx-tmp` 作为 `TEMP` / `TMP` / `TMPDIR`，不再依赖可能受控制的 Windows 用户临时目录；Patchright 启动本机 Chrome 的流程恢复正常。新增对应测试，测试数量增至 99 项。
+- **浏览器启动失败 `BrowserType.launch: EPERM: operation not permitted, mkdtemp`**：MDCx 子进程默认使用应用数据目录下的 `mdcx-tmp` 作为 `TEMP` / `TMP` / `TMPDIR`，不再依赖可能受控制的 Windows 用户临时目录；如运行环境仍限制该目录，可用 `JAVPURIFIER_MDCX_TMPDIR` 指定一个可写目录（本次本机服务使用工作区 `.tools\mdcx-tmp`）。Patchright 启动本机 Chrome 的流程恢复正常。新增对应测试，测试数量增至 99 项。
 - **Release exe 被当作源码目录时无法诊断**：`C:\Users\ADMIN\Downloads\mdcx` 这类只包含 `MDCx-*.exe` / `MDCx.config` / `config.json` / `userdata` 的目录，现在会返回 `available: false`、`exe_only: true`，并明确提示“exe 版不含 `mdcx/cmd/crawl.py`，不能用于自动刮削”，同时给出源码版安装步骤。之前只显示泛泛的“未找到 MDCx 目录”。
 - 测试新增 exe-only 诊断、`mdcx-new` 自动探测与 MDCx 子进程临时目录用例。
 

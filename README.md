@@ -137,7 +137,7 @@ Test-Path "D:\tools\mdcx-new\mdcx\cmd\crawl.py"       # 应为 True
 Test-Path "D:\tools\mdcx-new\.venv\Scripts\python.exe" # 执行 uv sync 后应为 True
 ```
 
-MDCx 的抓取流程会通过 Patchright 启动本机 **Google Chrome**，因此还需要已安装 Chrome。应用会把 MDCx 子进程的临时目录固定到 `<应用数据目录>\mdcx-tmp`；如果曾在任务中看到 `BrowserType.launch: EPERM ... mkdtemp`，更新到当前版本并在重启应用后重试即可。
+MDCx 的抓取流程会通过 Patchright 启动本机 **Google Chrome**，因此还需要已安装 Chrome。应用会把 MDCx 子进程的临时目录固定到 `<应用数据目录>\mdcx-tmp`，也可以用环境变量 `JAVPURIFIER_MDCX_TMPDIR` 指定另一个可写目录；如果曾在任务中看到 `BrowserType.launch: EPERM ... mkdtemp`，更新到当前版本并在重启应用后重试即可。
 
 命令行也可以检测：
 

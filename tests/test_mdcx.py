@@ -121,11 +121,18 @@ class MdcxBridgeTests(unittest.TestCase):
     def test_subprocess_env_gets_writable_temp_directory(self):
         data_dir = self.ws.path / "data"
         bridge = MdcxBridge(make_config(), data_dir=data_dir)
-        env = bridge._env(FAKE_HOME)
         expected = data_dir / "mdcx-tmp"
+        with mock.patch.dict(os.environ, {"JAVPURIFIER_MDCX_TMPDIR": ""}, clear=False):
+            env = bridge._env(FAKE_HOME)
         self.assertTrue(expected.is_dir())
         for key in ("TEMP", "TMP", "TMPDIR"):
             self.assertEqual(os.path.normcase(os.path.abspath(env[key])), os.path.normcase(str(expected)))
+        custom = self.ws.path / "custom-temp"
+        with mock.patch.dict(os.environ, {"JAVPURIFIER_MDCX_TMPDIR": str(custom)}, clear=False):
+            env = bridge._env(FAKE_HOME)
+        self.assertTrue(custom.is_dir())
+        for key in ("TEMP", "TMP", "TMPDIR"):
+            self.assertEqual(os.path.normcase(os.path.abspath(env[key])), os.path.normcase(str(custom)))
 
     def test_search_merges_multiple_sites(self):
         outcome = self.bridge.search("ssis-123", ["airav_cc", "javbus"])

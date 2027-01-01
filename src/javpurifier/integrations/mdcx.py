@@ -295,8 +295,16 @@ class MdcxBridge:
         # Give MDCx a dedicated, plainly-created writable temp directory under
         # our data directory instead.  Do not use tempfile.mkdtemp here: on
         # Windows it may install an ACL that the child process cannot write.
-        if self.data_dir is not None:
+        override = str(env.get("JAVPURIFIER_MDCX_TMPDIR") or "").strip()
+        temp_dir: Optional[Path] = None
+        if override:
+            try:
+                temp_dir = normalize_path(override)
+            except (OSError, ValueError):
+                temp_dir = None
+        elif self.data_dir is not None:
             temp_dir = Path(self.data_dir) / "mdcx-tmp"
+        if temp_dir is not None:
             try:
                 temp_dir.mkdir(parents=True, exist_ok=True)
             except OSError:

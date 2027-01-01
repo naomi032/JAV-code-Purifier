@@ -26,7 +26,7 @@ uv sync
 
 - 本应用需要**源码根目录**中存在 `mdcx/cmd/crawl.py` 与 `main.py`，并且可用环境能 `import mdcx.cmd.crawl` 且暴露 `app`。设置里应填写包含 `main.py` 和 `mdcx/` 子目录的那个根目录（例如 `D:\tools\mdcx-new`），不是 `mdcx/cmd/crawl.py` 文件本身，也不是它的父目录。
 - “启动 MDCx 桌面版”使用源码根目录中的 `main.py` 与该 Python 环境。
-- MDCx 的 crawl 流程会通过 Patchright 启动本机 Google Chrome（`channel="chrome"`）。因此需要安装 Chrome；本应用会把 MDCx 子进程的 `TEMP` / `TMP` / `TMPDIR` 指到应用数据目录下的 `mdcx-tmp`，避免 Windows 用户临时目录受控、ACL 或沙箱限制导致的 `BrowserType.launch: EPERM: operation not permitted, mkdtemp`。
+- MDCx 的 crawl 流程会通过 Patchright 启动本机 Google Chrome（`channel="chrome"`）。因此需要安装 Chrome；本应用会把 MDCx 子进程的 `TEMP` / `TMP` / `TMPDIR` 指到应用数据目录下的 `mdcx-tmp`，避免 Windows 用户临时目录受控、ACL 或沙箱限制导致的 `BrowserType.launch: EPERM: operation not permitted, mkdtemp`。如果运行环境连应用数据目录也限制创建临时目录，可设置环境变量 `JAVPURIFIER_MDCX_TMPDIR` 指向一个普通可写目录（例如工作区的 `.tools\mdcx-tmp`）；该变量优先于默认目录。
 - MDCx 自己的配置、站点凭据、下载目录与浏览器缓存保留在 MDCx 的目录 / 用户配置中；本应用不读取也不修改这些文件，只保存“MDCx 目录、Python、站点列表、代理、超时、重试”这些桥接设置。
 
 #### 为什么 Release 的 exe 不行
@@ -202,7 +202,7 @@ MDCx 不可用 / 引擎错误时，`POST /api/scrape` 返回 409 与结构化错
 
 - `MdcxConfig` 的默认值、裁剪、站点分隔、去重、范围、代码 / 站点正则。
 - 源码目录自动探测（`mdcx-new` 优先）、exe-only 发行目录识别与专门的诊断信息；站点提示包含 `mdcx-new` 新增的 `jable`、`javfree`、`madou`。
-- MDCx 子进程使用 `<data-dir>/mdcx-tmp` 作为临时目录的环境变量传递（避免浏览器启动的 `EPERM mkdtemp`）。
+- MDCx 子进程使用 `<data-dir>/mdcx-tmp` 或 `JAVPURIFIER_MDCX_TMPDIR` 作为临时目录的环境变量传递（避免浏览器启动的 `EPERM mkdtemp`）。
 - 使用确定性假 MDCx 包的真实子进程路径：成功、单站失败、所有站失败、`--proxy` / `--timeout` / `--retry` 传递、任务创建 / 轮询 / 取消、缓存写入与覆盖。
 - Web API：配置保存、引擎检测、刮削任务全流程、缓存读取、离线 / 不可用状态与参数校验。
 - GUI（离屏冒烟，需要 PyQt5）：引擎探测、页面渲染、从预览填入番号、真实假 MDCx 刮削、缓存刷新、设置保存与重新检测、主题切换、应用重命名与撤销。
