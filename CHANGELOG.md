@@ -4,6 +4,11 @@
 
 ## [3.1.1] — 2027-01-01
 
+### Added
+
+- **Windows 可执行文件**：发布 Windows x64 便携版 zip（`JAV-Code-Purifier-3.1.1-win64-portable.zip`、`JAV-Code-Purifier-Web-3.1.1-win64-portable.zip`）与单文件 exe（`JAV-Code-Purifier-3.1.1-win64.exe`、`JAV-Code-Purifier-Web-3.1.1-win64.exe`），并附 `SHA256SUMS.txt`。使用者无需安装 Python 或 PyQt5；临时目录受限的机器可直接使用便携版。
+- 新增可复现的打包脚本 `scripts/build_exe.py`（支持 `--target` 与 `--format portable|onefile`）与 PyInstaller 入口 `packaging/windows/gui_entry.py`、`packaging/windows/web_entry.py`；可执行文件内置原版图标、版本资源与 Web 静态资源。
+
 ### Fixed
 
 - **递归扫描没有过滤系统文件名**：`Thumbs.db`、`desktop.ini` 等已知系统文件只在非递归扫描中被跳过，递归扫描会把它们当作普通项目加入预览（在没有 Windows 隐藏 / 系统属性的平台或属性被移除时尤其明显）。现在递归扫描同样跳过这些文件名，并新增对应测试。

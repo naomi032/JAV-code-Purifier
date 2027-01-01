@@ -52,7 +52,23 @@
 
 核心（WebUI、CLI、整理）要求 **Python 3.9+**，无第三方运行时依赖。桌面 GUI 额外需要 **PyQt5**。
 
-### 方式 A：直接运行（无需安装）
+### 方式 A：Windows 可执行文件（无需 Python）
+
+从 [GitHub Releases](https://github.com/naomi032/JAV-code-Purifier/releases/latest) 下载自包含的 Windows x64 可执行文件：
+
+| 文件 | 用途 |
+| --- | --- |
+| `JAV-Code-Purifier-3.1.1-win64-portable.zip` | **推荐**：便携版桌面 GUI（PyQt5）；解压整个压缩包后运行文件夹里的 exe，不解包到临时目录 |
+| `JAV-Code-Purifier-Web-3.1.1-win64-portable.zip` | **推荐**：便携版本地 WebUI + CLI；解压后运行文件夹里的 exe |
+| `JAV-Code-Purifier-3.1.1-win64.exe` | 单文件桌面 GUI；不显示控制台。启动时会在系统临时目录解包 |
+| `JAV-Code-Purifier-Web-3.1.1-win64.exe` | 单文件 WebUI + CLI；不带参数运行会启动服务并打开浏览器 |
+| `SHA256SUMS.txt` | 所有发布文件的 SHA-256 校验值 |
+
+可执行文件已经内置 Python 与所需依赖，不需要另外安装 Python 或 PyQt5。单文件版首次启动时会先在系统临时目录解包，可能需要几秒；如果机器限制临时目录，请使用便携版（不依赖临时目录）。设置、规则与历史仍保存在本机数据库（默认 `%LOCALAPPDATA%\JAVCodePurifier\purifier.db`）。WebUI / CLI 版也可以在终端中运行 `JAV-Code-Purifier-Web-3.1.1-win64.exe plan "D:\Media"` 等子命令。
+
+> 当前只发布 Windows x64 版本。其他平台请使用下面的源码运行方式。
+
+### 方式 B：从源码直接运行（无需安装）
 
 ```text
 Windows WebUI：          双击 run.cmd，或运行  run.cmd
@@ -87,7 +103,7 @@ python run.py serve --folder "L:\115\集散"
 > 并在首次读取时对“卷暂时未就绪”自动重试最多 3 次。如果仍提示该错误，请先在文件资源管理器中打开一次
 > 对应盘符、确认挂载完成，然后重试。
 
-### 方式 B：pip 安装
+### 方式 C：pip 安装
 
 ```bash
 python -m pip install -e .              # WebUI + CLI
@@ -97,6 +113,21 @@ javpurifier gui                         # 原生桌面 GUI
 ```
 
 `pyproject.toml` 的运行时依赖为空；`gui` 是唯一可选依赖组。
+
+### 构建 Windows 可执行文件
+
+打包脚本使用 PyInstaller（只在 Windows 上运行），默认生成便携版 zip、单文件 exe 以及 `dist/SHA256SUMS.txt`：
+
+```powershell
+py -3.12 -m pip install PyQt5 "pyinstaller>=6.0"
+py -3.12 scripts\build_exe.py                    # 两个应用、两种格式（默认）
+py -3.12 scripts\build_exe.py --format portable  # 只生成便携版 zip
+py -3.12 scripts\build_exe.py --format onefile   # 只生成单文件 exe
+py -3.12 scripts\build_exe.py --target gui       # 只构建桌面 GUI
+py -3.12 scripts\build_exe.py --target web       # 只构建 WebUI / CLI
+```
+
+入口脚本位于 `packaging/windows/`；输出在 `dist/`（不进入版本控制）。便携版 zip 内含 `README.txt`、exe 与 `_internal` 运行时目录。构建脚本会写入版本资源（文件属性中显示 `3.1.1`）并计算 SHA-256。
 
 ## 使用流程（文件名整理）
 
