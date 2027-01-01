@@ -16,6 +16,7 @@ from typing import List, Optional
 
 from . import __version__
 from . import migrate as migrate_module
+from .integrations.mdcx import MdcxBridge, MdcxConfig, MdcxError
 from .core.models import Options, Scope
 from .core.planner import build_plan
 from .operations import OperationError, apply_plan, undo_batch
@@ -149,6 +150,16 @@ def build_parser() -> argparse.ArgumentParser:
     migrate.add_argument("--overwrite-settings", action="store_true", help="覆盖当前设置与自定义规则")
     migrate.add_argument("--json", action="store_true", help="输出 JSON")
 
+    sub.add_parser("gui", help="启动 PyQt5 原生桌面界面（需要 PyQt5）")
+
+    mdcx_status = sub.add_parser("mdcx-status", help="检测可选的 MDCx 元数据引擎是否可用")
+    mdcx_status.add_argument("--json", action="store_true", help="输出 JSON")
+
+    scrape = sub.add_parser("scrape", help="用 MDCx 引擎按番号刮削元数据并缓存到本地")
+    scrape.add_argument("codes", nargs="+", help="一个或多个番号，例如 SSIS-123")
+    scrape.add_argument("--site", action="append", default=None, help="指定 MDCx 站点（可重复，默认读取设置）")
+    scrape.add_argument("--json", action="store_true", help="输出 JSON")
+
     return parser
 
 
@@ -156,6 +167,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     command = args.command or "serve"
+
+    if command == "gui":
+        try:
+            from .gui.app import main as gui_main
+        except ImportError as error:
+            print(
+                "无法启动桌面界面：需要安装 PyQt5（pip install PyQt5），并使用装有它的 Python 运行；"
+                f"也可以继续使用 Web 界面。详情：{error}",
+                file=sys.stderr,
+            )
+            return 1
+        return gui_main([])
 
     if command == "serve":
         store = _store()
@@ -232,6 +255,55 @@ def main(argv: Optional[List[str]] = None) -> int:
                 _print_history(batches)
             return 0
 
+        if command == "mdcx-status":
+            config = MdcxConfig.from_dict(store.get_setting("mdcx", {}))
+            bridge = MdcxBridge(config, data_dir=store.db_path.parent)
+            status = bridge.status(force=True)
+            if args.json:
+                print(json.dumps(status, ensure_ascii=False, indent=2))
+            else:
+                print(f"MDCx 引擎: {'可用' if status['available'] else '不可用'}")
+                if status.get("home"):
+                    print(f"目录: {status['home']}")
+                if status.get("python"):
+                    print(f"Python: {status['python']} ({status.get('python_version', '')})")
+                if status.get("error"):
+                    print(f"原因: {status['error']}")
+                for issue in status.get("issues", []):
+                    print(f"  诊断: {issue}")
+                for hint in status.get("hints", []):
+                    print(f"  提示: {hint}")
+            return 0 if status["available"] else 1
+
+        if command == "scrape":
+            config = MdcxConfig.from_dict(store.get_setting("mdcx", {}))
+            bridge = MdcxBridge(config, data_dir=store.db_path.parent)
+            status = bridge.status()
+            if not status["available"]:
+                print(f"MDCx 引擎不可用: {status.get('error', '未知原因')}", file=sys.stderr)
+                for hint in status.get("hints", []):
+                    print(f"提示: {hint}", file=sys.stderr)
+                return 1
+            outcomes = []
+            for code in args.codes:
+                outcome = bridge.search(code, args.site)
+                outcomes.append(outcome)
+                if outcome.get("ok") and outcome.get("metadata"):
+                    store.save_metadata(outcome["code"], outcome["metadata"])
+            if args.json:
+                print(json.dumps(outcomes, ensure_ascii=False, indent=2))
+            else:
+                for outcome in outcomes:
+                    meta = outcome.get("metadata") or {}
+                    if outcome.get("ok"):
+                        print(f"[OK] {outcome['code']}  {meta.get('title', '')}")
+                        if meta.get("actors"):
+                            print("     演员: " + ", ".join(meta["actors"]))
+                        print(f"     发行: {meta.get('release', '') or '-'}  制作: {meta.get('studio', '') or '-'}  来源: {meta.get('source', '')}")
+                    else:
+                        print(f"[失败] {outcome['code']}  {outcome.get('error', '')}")
+            return 0 if all(item.get("ok") for item in outcomes) else 1
+
         if command == "migrate":
             summary = migrate_module.import_legacy(store, args.legacy_dir, overwrite_settings=args.overwrite_settings)
             if args.json:
@@ -247,7 +319,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     for warning in summary.get("warnings", []):
                         print(f"提示: {warning}")
                 return 0
-    except (OperationError, migrate_module.MigrationError) as error:
+    except (OperationError, migrate_module.MigrationError, MdcxError) as error:
         message = getattr(error, "message", str(error))
         print(f"错误: {message}", file=sys.stderr)
         return 1

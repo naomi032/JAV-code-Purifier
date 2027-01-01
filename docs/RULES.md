@@ -1,6 +1,6 @@
 # 规则说明
 
-规则实现位于 `src/javpurifier/core/rules.py`，是纯函数；Web 预览、CLI、规则试算和测试都调用同一个入口：
+规则实现位于 `src/javpurifier/core/rules.py`，是纯函数；WebUI 预览、PyQt5 桌面 GUI、CLI、规则试算和测试都调用同一个入口：
 
 ```python
 from javpurifier.core.rules import rename_entry

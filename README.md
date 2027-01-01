@@ -1,109 +1,172 @@
-# JAV Code Purifier · 番号净化器
+# JAV Code Purifier × MDCx · 番号净化与元数据工作台
 
-> 本地优先的媒体文件名整理器。先把杂乱的文件名变成统一的番号格式，看到结果后再决定是否应用。
+> 本地优先的番号文件名整理器，加上可选的 MDCx 元数据刮削。一套后端，两个界面：**WebUI** 与 **原生 PyQt5 桌面 GUI**。
 
-一次彻底的重构（v2）：从两个互相矛盾的 tkinter 单文件脚本，演进为 **零第三方依赖的 Python 包 + 本地 Web 界面 + 可脚本化的 CLI**。默认不上传、不联网、不修改文件内容，只做重命名；冲突提前拦住，每一批操作都可以整批撤销。
+**v3.0.0** 在 v2「零依赖、可撤销的番号整理器」之上，接入 [sqzw-x/mdcx](https://github.com/sqzw-x/mdcx) 的命令行抓取器，用来按番号取回标题、演员、发行与简介并缓存到本地；视觉语言整体改为参考 [Crossbow](https://github.com/richard-zhang1019/crossbow) 的 Crossbow 风格。默认仍不上传文件名、不删除文件、不修改媒体内容；重命名始终先预览，每一批都可整批撤销。
 
-![浅色模式首屏](docs/screenshots/hero-light.png)
+![WebUI 概览（深色）](docs/screenshots/web-overview-dark.png)
 
-![深色模式下的整理工作台](docs/screenshots/workbench-dark.png)
+![桌面 GUI 概览（深色）](docs/screenshots/gui-overview-dark.png)
 
-## 这个版本解决了什么
+## v3 的关键变化
 
-| v1 的问题 | v2 的做法 |
+| 目标 | 做法 |
 | --- | --- |
-| `JAV-code-Purifier.py` 与 `rename_rules.py` 两套规则不一致，后者甚至没被主程序引用 | 唯一的纯函数规则引擎 `core/rules.py`，Web、CLI、测试共用 |
-| 规则、状态、UI 全部耦合在一个 394 行的 tkinter 类里 | 领域规则 / 扫描计划 / 存储 / 操作 / Web / UI 分层 |
-| beta 单文件 2798 行，缺依赖清单，含未实现按钮和提权删除 | 只保留可验证的核心能力，去掉破坏性功能，其余归档到 `legacy/v1/` |
-| 历史只有 `[旧名, 新名]`，撤销依赖“当前选中的文件夹” | SQLite 批次历史记录目录、时间、每条路径；严格后进先出撤销 |
-| 没有冲突检测，可能重名、失败或互相覆盖 | 计划阶段检测目标已存在、多个项目同名、非法/保留名 |
-| README 引用了不存在的 `requirements.txt` 与 `LICENSE` | 真的没有第三方依赖；MIT `LICENSE` 已补齐；79 项自动化测试 |
+| 同时提供 WebUI 与原生桌面 GUI | WebUI 是零构建 SPA（`web/static/`）；桌面端是原生 PyQt5 应用（`gui/`）。两者共用 `core / storage / operations / services`，读写同一个 SQLite 数据库 |
+| 接入 MDCx 元数据能力 | 通过 MDCx 自己的 `python -m mdcx.cmd.crawl` 子进程抓取，解析它写出的 JSON；提供引擎探测、任务队列、取消、元数据缓存和“启动 MDCx 桌面版” |
+| 两个界面统一风格 | 共用一套由 Crossbow 启发的色板与尺度：chrome 顶栏、圆角画布、扁平描边面板、紧凑 13px 文字、等宽番号、克制的长春花蓝强调色，支持深色 / 浅色 |
+| 使用用户原版图标 | 图标从旧版 `FileRenamer.exe` 的 PE 资源中原样提取（256×256 的「AV · purifier」标识），用于 Web 顶栏、启动页、favicon，以及 PyQt 窗口 / 任务栏图标；另生成多尺寸 `.ico` |
+| 保持许可证边界 | 本项目仍是 MIT；MDCx 是 GPLv3 的独立项目，源码**不进入**本仓库、不被 vendoring 或链接，只调用用户自己安装的外部程序 |
 
-## 特性
+## 功能一览
 
-- **先预览，再动手**：原名称与新名称逐字高亮对比，实时统计「将重命名 / 需处理 / 保持不变」。
-- **冲突拦截**：目标已存在、多个项目会得到同一名称、系统保留名、超长名称都会在应用前被标记。
-- **手动改名**：对任意一行点击铅笔即可改目标名称；恢复推荐名称只需一键。
-- **整批撤销**：每批重命名写入本地历史（含目录、时间、逐条路径），最近一批可整批还原；严格按批次后进先出。
-- **规则可控**：4 个内置开关（清理下载前缀、移除 hhb、数字补零、清理装饰）+ 有序的自定义规则（前缀 / 后缀 / 替换），并附带规则试算。
-- **本地优先**：只监听 `127.0.0.1`，无外部字体 / CDN / 分析 / 遥测；规则与历史保存在本机 SQLite。
-- **现代界面**：浅色 / 深色 / 跟随系统，响应式布局，键盘可用（`Ctrl/⌘+O` 选文件夹、`Enter` 保存行内编辑、`Esc` 关闭、`Ctrl/⌘+Z` 撤销最近一批）。
-- **零第三方依赖**：只需要 Python 3.9+ 标准库，无需 tkinter、Node 或 npm 构建。
-- **CLI 与迁移**：`plan / apply / undo / history / migrate` 可用于脚本；`migrate` 可导入 v1 的 `config.ini`、`state.json`、`custom_rules.json`、`history.json`。
+- **先预览，再动手**：原名称与新名称逐字高亮；实时统计「将重命名 / 需处理 / 保持不变」；冲突、批内重名、非法 / 系统保留名在应用前拦住。
+- **可撤销历史**：每一批重命名写入本地 SQLite，记录目录、时间与逐条路径；只允许撤销最新未撤销批次，部分失败可重试；旧版导入的历史仅存档。
+- **规则可控**：4 个内置开关（清理下载前缀、移除 hhb、数字补零、清理括号与装饰）+ 有序自定义规则（前缀 / 后缀 / 替换）+ 规则试算。
+- **番号元数据**：在 WebUI「刮削」页或桌面 GUI「刮削」页输入番号（每行一个或用逗号分隔），最多 30 个一批；后台任务逐个查询，完成后按番号写入本地 `metadata_cache`，离线也能查看。
+- **MDCx 引擎设置**：源码目录、Python 解释器（可留空自动探测）、站点、代理、单站超时、重试次数；保存后立即检测，并显示可操作的诊断信息。支持 `airav_cc`、`javbus`、`jav321`、`javdb` 等 MDCx 站点（最多 8 个）。
+- **Crossbow 风格界面**：WebUI 含概览、整理、刮削、历史、规则、设置；GUI 含同样的六个页面。WebUI 支持浅色 / 深色 / 跟随系统；GUI 支持深色 / 浅色并记住选择。
+- **零依赖核心**：WebUI、CLI、整理与刮削桥接只需要 Python 3.9+ 标准库。桌面 GUI 是可选依赖，需要 PyQt5。
+- **隐私与安全边界**：本地服务只监听回环地址，`/api/*` 需要会话令牌并校验 Host，静态资源限定在包内；只有你主动发起刮削时，外部 MDCx 子进程才会访问所配置的站点。
 
-![浅色模式下的整理工作台](docs/screenshots/workbench-light.png)
+## 界面预览
+
+### WebUI
+
+| 深色 · 整理 | 浅色 · 整理 |
+| --- | --- |
+| ![WebUI 整理（深色）](docs/screenshots/web-workbench-dark.png) | ![WebUI 整理（浅色）](docs/screenshots/web-workbench-light.png) |
+
+| 刮削任务与本地元数据库 | MDCx 设置 |
+| --- | --- |
+| ![WebUI 刮削](docs/screenshots/web-scrape-dark.png) | ![WebUI 设置](docs/screenshots/web-settings-dark.png) |
+
+### 原生 PyQt5 桌面 GUI
+
+| 整理预览（可应用 / 撤销） | 刮削与本地缓存 |
+| --- | --- |
+| ![GUI 整理](docs/screenshots/gui-workbench-dark.png) | ![GUI 刮削](docs/screenshots/gui-scrape-dark.png) |
+
+| MDCx 设置 | 浅色主题 |
+| --- | --- |
+| ![GUI 设置](docs/screenshots/gui-settings-dark.png) | ![GUI 浅色整理](docs/screenshots/gui-workbench-light.png) |
+
+更多截图：[WebUI 概览（浅色）](docs/screenshots/web-overview-light.png) · [WebUI 历史](docs/screenshots/web-history-dark.png) · [WebUI 规则](docs/screenshots/web-rules-dark.png) · [GUI 概览（浅色）](docs/screenshots/gui-overview-light.png) · [GUI 历史](docs/screenshots/gui-history-dark.png) · [GUI 规则](docs/screenshots/gui-rules-dark.png)
 
 ## 快速开始
 
-要求：**Python 3.9 或更高版本**。不需要安装任何第三方包。
+核心（WebUI、CLI、整理、刮削桥接）要求 **Python 3.9+**，无第三方运行时依赖。桌面 GUI 额外需要 **PyQt5**。
 
-### 方式 A：直接运行（零安装）
+### 方式 A：直接运行（无需安装）
 
 ```text
-Windows：双击 run.cmd，或在终端运行
-    run.cmd
-
-macOS / Linux：
-    python3 run.py
-
-任何平台也可以：
-    python run.py
+Windows WebUI：          双击 run.cmd，或运行  run.cmd
+Windows 桌面 GUI：       双击 run_gui.cmd，或运行  run_gui.cmd
+macOS / Linux WebUI：     python3 run.py
+macOS / Linux 桌面 GUI：  ./run_gui.sh
+或（任意平台，使用当前 Python）： python run.py gui
 ```
 
-程序会启动本机服务并自动打开浏览器（默认随机端口）。终端里会打印实际地址，例如 `http://127.0.0.1:54321/`；按 `Ctrl+C` 停止。
+- `run.cmd` 启动本地 Web 服务并打开浏览器；默认随机端口，终端会打印实际地址（例如 `http://127.0.0.1:54321/`），按 `Ctrl+C` 停止。
+- `run_gui.cmd` 会在 `py -3.12`、`py -3.13`、`py -3.11`、`python`、`py -3` 中寻找第一个装有 PyQt5 的解释器；也可以用环境变量 `PYTHON` 指定 Python。
+- 如果提示找不到 PyQt5，请为准备使用的 Python 安装：
 
-想换端口或不自动打开浏览器：
+  ```text
+  py -3.12 -m pip install PyQt5
+  ```
+
+  然后用该 Python 启动：`py -3.12 run.py gui`。WebUI 不依赖 PyQt5，可以继续用。
+- 两种界面共用同一个本地数据库。关闭桌面窗口不会丢失设置、历史或元数据缓存。
+
+常用 Web 启动参数：
 
 ```text
 python run.py serve --port 8765 --no-browser
-```
-
-设置并记住默认整理的文件夹（下次启动自动打开；之后在界面里选择文件夹也会自动记住）：
-
-```text
 python run.py serve --folder "L:\115\集散"
 ```
 
-> **CloudDrive / 115 网盘 / 网络磁盘**：这类虚拟卷可以正常列出目录，但 `Path.resolve()` 可能报
-> `[WinError 1005] 此卷不包含可识别的文件系统`。v2 已不再对用户路径调用 `resolve()`（改用词法规范化），
-> 并在首次读取时对“卷暂时未就绪”自动重试最多 3 次。如果仍提示该错误，请先在文件资源管理器中打开一次
-> 对应盘符、确认挂载完成，然后重试。`--folder` 指定的目录必须当前可读才会写入默认值。
+`serve --folder` 会验证目录可读并记住默认整理文件夹；在界面中选择过的文件夹也会自动记住。
 
-> Windows 若提示找不到 `python`，请直接用 `py -3 run.py`；`run.cmd` 也会在找不到 `python` 时自动尝试 `py -3`。也可以在安装 Python 时勾选 “Add python.exe to PATH”。`run.cmd` 支持通过环境变量 `PYTHON` 指定解释器。
+> **CloudDrive / 115 网盘 / 网络磁盘**：虚拟卷可以正常列出目录，但 `Path.resolve()` 可能报
+> `[WinError 1005] 此卷不包含可识别的文件系统`。本项目不对用户路径调用 `resolve()`（改用词法规范化），
+> 并在首次读取时对“卷暂时未就绪”自动重试最多 3 次。如果仍提示该错误，请先在文件资源管理器中打开一次
+> 对应盘符、确认挂载完成，然后重试。
 
 ### 方式 B：pip 安装
 
 ```bash
-python -m pip install -e .
-javpurifier
+python -m pip install -e .              # WebUI + CLI
+python -m pip install -e ".[gui]"       # 同时安装 PyQt5 桌面依赖
+javpurifier                             # WebUI
+javpurifier gui                         # 原生桌面 GUI
 ```
 
-`pyproject.toml` 不声明任何运行时依赖。
+`pyproject.toml` 的运行时依赖为空；`gui` 是唯一可选依赖组。
 
-## 使用流程
+## MDCx 引擎接入
 
-1. 点击 **选择文件夹**，在应用内的目录浏览器里进入目标文件夹（也可以直接粘贴绝对路径）。
+MDCx 是**可选**的外部元数据引擎。本项目不包含它的源码，也不需要把它的依赖装进本项目的 Python 环境；只需要本机有一个可用的 MDCx 安装，并在「设置 → MDCx 集成」中告诉本应用它在哪里。
+
+### 1. 安装 MDCx（在它自己的目录中）
+
+MDCx 上游要求见其仓库；当前源码的 `pyproject.toml` 要求 **Python >= 3.13.4**。一种典型的源码安装方式是：
+
+```bash
+git clone https://github.com/sqzw-x/mdcx.git D:\tools\mdcx
+cd /d D:\tools\mdcx
+uv sync
+```
+
+具体步骤、浏览器依赖与站点配置请以 [MDCx 上游 README](https://github.com/sqzw-x/mdcx) 为准。上游 README 目前已标注仓库即将归档并指向 Amane；本项目仍按要求对接现有的 MDCx 命令行接口。
+
+### 2. 在本应用中配置并检测
+
+1. 打开 WebUI 或桌面 GUI 的「设置」→「MDCx 集成」。
+2. 填写 MDCx 源码目录（例如 `D:\tools\mdcx`）。
+3. Python 解释器可留空：应用会优先尝试该目录下的 `.venv`，再尝试当前 Python / 系统 Python。也可以直接指定 `D:\tools\mdcx\.venv\Scripts\python.exe`。
+4. 填写站点（逗号分隔，例如 `airav_cc, javbus`）、可选代理、单站超时和重试次数。
+5. 点击 **保存并检测**；看到「已就绪」后即可到「刮削」页使用。
+
+命令行也可以检测：
+
+```bash
+python run.py mdcx-status
+python run.py mdcx-status --json
+```
+
+### 3. 刮削并查看
+
+- WebUI / GUI 的「刮削」页支持从当前整理预览中提取番号，也支持手动输入。
+- 每批最多 30 个番号；任务在后台执行，界面显示进度、逐番号结果、失败原因，并可以取消。
+- 每个番号最多使用 8 个站点；同一站点的结果会合并；失败的站点记录在 `failed_sites` 中，最终以成功站点的合并结果为准。
+- 成功后写入本机 SQLite 的 `metadata_cache`，在「本地元数据库」和概览页可以直接查看；不会把这些元数据自动写成媒体目录里的 NFO / 海报，也不会根据元数据自动改名。
+- NSFW 站点由 MDCx 按其配置访问；本应用不直接访问这些站点。
+
+命令行刮削与缓存：
+
+```bash
+python run.py scrape SSIS-123 ABP-001 --site airav_cc --site javbus
+python run.py scrape SSIS-123 --json
+```
+
+MDCx 的调用契约（子进程参数、JSON 字段、合并规则、错误与限制）见 [docs/MDCX.md](docs/MDCX.md)。
+
+## 使用流程（文件名整理）
+
+1. 点击 **选择文件夹**，在应用内目录浏览器里进入目标文件夹（也可以直接粘贴绝对路径）。
 2. 等待预览生成。默认整理**当前目录下的文件**，可切换为「文件夹」或勾选「包含子文件夹」。
 3. 检查每一行：
-   - 绿色高亮是新增/变化的部分，红色高亮是被替换掉的部分；
+   - 高亮是新增 / 变化 / 被替换的部分；
    - 状态为「名称冲突 / 名称无效」的行不会被应用，需要修改冲突或手动改名；
    - 点击右侧铅笔可以手动修改目标名称，点击撤销箭头恢复推荐名称；
    - 用复选框取消不想处理的行。
-4. 点击底部 **应用重命名（N）**，在确认弹窗里核对数量与提示后执行。
-5. 结果弹窗会列出成功 / 失败 / 跳过的数量；如需要，点击 **撤销本次重命名** 可立即还原。
-6. 所有批次都在「历史」页；只有最近一个仍生效的批次可以撤销，部分失败时会在历史详情里列出。
+4. 点击 **应用重命名（N）**，在确认弹窗里核对数量与提示后执行。
+5. 结果弹窗会列出成功 / 失败 / 跳过的数量；需要时可以立即撤销本次重命名。
+6. 所有批次都在「历史」页；只有最近一个仍生效的批次可以撤销，部分失败时在历史详情里列出。
 
-### 界面预览
+WebUI 的键盘快捷键：`Ctrl/⌘+O` 选择文件夹、`Enter` 保存行内编辑、`Esc` 关闭弹窗、`Ctrl/⌘+Z` 撤销最近一批。
 
-| 选择文件夹 | 确认应用 | 历史记录 |
-| --- | --- | --- |
-| ![文件夹选择器](docs/screenshots/folder-picker-dark.png) | ![确认应用重命名](docs/screenshots/apply-confirm-dark.png) | ![历史记录](docs/screenshots/history-dark.png) |
-
-| 规则与试算 | 设置与旧版迁移 |
-| --- | --- |
-| ![规则页面](docs/screenshots/rules-dark.png) | ![设置页面](docs/screenshots/settings-dark.png) |
-
-## 内置规则
+## 内置规则（摘要）
 
 主视频文件（`.mp4 / .mkv / .avi / .wmv / .mov / .ts …`）会尽量规范成「番号 + 可选分集 + 可选 CD」；字幕、图片等附属文件会保留番号后的信息。
 
@@ -119,46 +182,36 @@ javpurifier
 | `FHD1080p.mp4` / `x264.mp4` | 保持不变 | 技术词不会被误认成番号 |
 
 - **始终启用**：番号标准化、分集 / CD 标记保留、附属文件保护。
-- **可开关**：清理下载前缀、移除 `hhb`、数字补零、清理装饰（见「规则」页或工作台顶部的规则条）。
-- **自定义规则**：按从上到下的顺序追加；前缀 / 后缀只会出现一次（重复应用结果不变）；替换为字面量查找替换。若「替换为」包含「查找内容」，重复应用可能继续变化，页面里也有提示。
+- **可开关**：清理下载前缀、移除 `hhb`、数字补零、清理装饰（在「规则」页或整理页切换）。
+- **自定义规则**：按从上到下的顺序追加；前缀 / 后缀只会出现一次（重复应用结果不变）；替换为字面量查找替换。如果「替换为」包含「查找内容」，重复应用可能继续变化，页面里也有提示。
 
 完整算法、边界情况与空白字符处理见 [docs/RULES.md](docs/RULES.md)。
 
 ## 命令行
 
 ```text
+python run.py gui                                      # 启动 PyQt5 桌面 GUI（需要 PyQt5）
+python run.py serve --port 8765 --no-browser          # 启动本地 WebUI
 python run.py plan  "D:\Media\Library"                 # 只预览，不修改
-python run.py apply "D:\Media\Library"                 # 预览 + 确认后执行
-python run.py apply "D:\Media\Library" --yes           # 脚本中免确认
+python run.py apply "D:\Media\Library" --yes           # 脚本中免确认执行
 python run.py undo                                     # 撤销最近一批
 python run.py history --limit 10                       # 查看历史
 python run.py migrate "D:\old\JAV-code-Purifier"       # 导入 v1 数据
+python run.py mdcx-status [--json]                     # 检测 MDCx 引擎
+python run.py scrape SSIS-123 ABP-001 [--site SITE] [--json]   # 刮削并缓存元数据
 python run.py --version
 ```
 
-常用参数：`--scope files|folders`、`--recursive / --no-recursive`、`--json`（便于脚本读取）。`apply` 只会处理状态为可安全重命名的项目；冲突项会被跳过并报告，非交互模式必须加 `--yes`。
-
-## 从 v1 迁移
-
-旧版脚本旁边的 `config.ini` / `state.json` / `custom_rules.json` / `history.json` 可以在「设置 → 从旧版迁移」里选择目录导入，或运行：
-
-```text
-python run.py migrate "旧版数据所在目录"
-python run.py migrate "旧版数据所在目录" --overwrite-settings
-```
-
-- 规则开关、上次文件夹、自定义规则会被合并/导入；已有规则会保留。
-- 旧版历史会导入为 **仅存档、不可撤销** 的批次（我们无法确认旧文件现在是否还在）。
-- 同一目录重复导入会被跳过，避免重复历史。
-- 行为差异、字段映射与已知取舍见 [docs/MIGRATION.md](docs/MIGRATION.md)。
+常用参数：`--scope files|folders`、`--recursive / --no-recursive`、`--json`；`scrape` 的 `--site` 可重复，默认读取设置中的站点。`apply` 只处理状态为可安全重命名的项目；冲突项会被跳过并报告，非交互模式必须加 `--yes`。
 
 ## 数据、隐私与安全边界
 
-- **数据位置**：Windows 为 `%LOCALAPPDATA%\JAVCodePurifier\purifier.db`；macOS 为 `~/Library/Application Support/JAVCodePurifier/`；Linux 为 `$XDG_DATA_HOME/javpurifier/` 或 `~/.local/share/javpurifier/`。可用环境变量 `JAVPURIFIER_HOME` 覆盖。
-- **只读扫描 + 仅重命名**：不读取文件内容、不删除文件、不改扩展名（手动编辑时可以改，但程序不会主动改）、不移动文件到其他目录。
-- **安全重命名**：拒绝覆盖已存在的目标；大小写只有差异的重命名通过临时名完成；应用前根据磁盘现状重新计算计划，不信任过期的预览。
-- **本机服务**：仅绑定回环地址；所有 `/api/*` 请求需要会话令牌；校验 `Host` 防 DNS 重绑定；带 CSP、`X-Frame-Options: DENY`、`nosniff`；不提供 CORS。
-- **明确不做**：删除文件 / 文件夹、提权操作、解压、视频预览、联网刮削。这些功能要么有风险，要么不属于“整理文件名”的职责，原有原型保留在 `legacy/v1/` 供参考。
+- **数据位置**：Windows 为 `%LOCALAPPDATA%\JAVCodePurifier\purifier.db`；macOS 为 `~/Library/Application Support/JAVCodePurifier/`；Linux 为 `$XDG_DATA_HOME/javpurifier/` 或 `~/.local/share/javpurifier/`。可用环境变量 `JAVPURIFIER_HOME` 覆盖。设置、规则、批次历史与元数据缓存都在这个 SQLite 文件里。
+- **只读扫描 + 仅重命名**：不读取媒体内容、不删除文件、不主动改扩展名、不把文件移动到其他目录。
+- **安全重命名**：拒绝覆盖已存在的目标；仅大小写差异的重命名经临时名完成；应用前按磁盘现状重新计算计划，不信任过期的预览。
+- **本机服务**：只绑定回环地址；`/api/*` 需要随机会话令牌；校验 `Host` 防 DNS 重绑定；带 CSP、`X-Frame-Options: DENY`、`nosniff`、`no-referrer`；不提供 CORS。
+- **出站网络**：WebUI / CLI 本身不访问外部站点；只有你主动发起刮削时，由外部 MDCx 子进程访问所配置的站点。代理设置会传给 MDCx，而不是由本应用发起请求。
+- **明确不做**：自动写 NFO / 下载海报到媒体目录、按刮削结果自动重命名、删除 / 提权 / 解压、媒体播放。需要完整的 MDCx 媒体库工作流时，可以使用设置页的「启动 MDCx 桌面版」。
 
 ## 项目结构
 
@@ -169,39 +222,66 @@ src/javpurifier/
 │  ├─ rules.py           文件名规则引擎与校验
 │  ├─ scanner.py         文件 / 文件夹扫描、自然排序、跳过规则
 │  └─ planner.py         计划生成、冲突检测、手动覆盖
-├─ storage/store.py      SQLite：设置、自定义规则、批次历史
+├─ storage/store.py      SQLite：设置、规则、批次历史、metadata_cache（schema v2）
 ├─ operations.py         安全重命名、应用计划、撤销
+├─ integrations/mdcx.py  MDCx 外部引擎桥接：探测、配置、搜索、启动
+├─ services/scrape.py    后台刮削任务、状态、取消与缓存
 ├─ migrate.py            v1 数据导入
 ├─ paths.py              数据目录解析
-├─ web/server.py         本地 HTTP 服务与 JSON API
-└─ web/static/           index.html、app.css、JS 模块（无构建步骤）
-tests/                   规则 / 计划 / 历史 / API / 迁移 / 路径与盘符测试（79 项）
-docs/                    架构、规则、迁移、截图
-legacy/v1/               原始四个 Python 文件与 README（归档，不参与运行）
+├─ web/
+│  ├─ server.py          本地 HTTP 服务与 JSON API
+│  └─ static/            index.html、app.css、JS 模块、原版图标资产
+├─ gui/
+│  ├─ app.py             PyQt5 主窗口与六个页面
+│  └─ theme.py           Crossbow 风格色板 / QSS / 字体加载
+├─ __main__.py           CLI（serve / gui / plan / apply / undo / history / migrate / mdcx-status / scrape）
+tests/                   单元、API、迁移、MDCx 桥接与假 MDCx 端到端测试（96 项）
+tests/fixtures/fake_mdcx/ 测试与 GUI 冒烟使用的确定性假 MDCx 包
+scripts/                 check_views.mjs（视图冒烟）与 check_gui.py（PyQt5 离屏冒烟 / 截图）
+docs/                    架构、规则、迁移、MDCx、发布说明与截图
+legacy/v1/               原始 v1 脚本（归档，不参与运行）
 ```
 
-接口与设计细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+架构细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，MDCx 接口契约见 [docs/MDCX.md](docs/MDCX.md)。
 
 ## 开发与测试
+
+标准库测试（不需要 PyQt5）：
 
 ```bash
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-测试只使用标准库，覆盖规则幂等性与边界、冲突 / 重复 / 手动覆盖、大小写重命名、历史与后进先出撤销、HTTP 令牌 / Host / 路径穿越防护、旧版两种历史格式的导入。
+当前包含 **96 项**测试，覆盖规则幂等性与边界、冲突 / 重复 / 手动覆盖、大小写重命名、历史与后进先出撤销、HTTP 令牌 / Host / 路径穿越 / CSP、两种旧版历史导入，以及 MDCx 配置校验、假 MDCx 子进程、刮削任务、取消、元数据缓存和 API 流程。测试使用仓库中的确定性假 MDCx 包，不会访问真实站点。
 
-前端视图（纯函数）可以在装有 Node.js 18+ 的机器上做渲染冒烟：
+前端纯视图冒烟（需要 Node.js 18+）：
 
 ```bash
 node scripts/check_views.mjs
+# 或（等价）：
+npm run check:views
 ```
 
-它会渲染首屏、工作台、历史、规则、设置、弹窗、目录选择器等 29 种状态到 `.tmp/rendered/`，并检查是否出现 `undefined` 等模板错误。这不是运行应用的前置条件。
+它会把 38 种视图状态渲染到 `.tmp/rendered/`，检查模板错误、转义与关键结构；`package.json` 只用于声明这些脚本的 ESM 类型，不含依赖，也不需要构建。这不是运行应用的前置条件。
+
+可选的 PyQt5 离屏冒烟（需要 PyQt5；推荐使用系统 Python 3.12 等已安装 PyQt5 的环境）：
+
+```bash
+python scripts/check_gui.py
+# 或指定一个临时工作目录，生成截图到该目录：
+python scripts/check_gui.py --work .tmp/gui-smoke
+```
+
+脚本会创建一次性演示数据，使用假 MDCx 驱动真实刮削，并依次检查六个页面、深色 / 浅色主题、整理预览、应用重命名、历史撤销和设置保存；退出码非 0 表示失败。它不能替代真实站点刮削测试——MDCx 的实时结果取决于其自身、站点可达性、代理与登录状态。
 
 ## English
 
-JAV Code Purifier v2 is a local-first media filename organizer for Japanese video product codes. Pick a folder, preview the normalized names, fix conflicts or edit rows manually, then apply. Every batch is recorded in a local SQLite database and can be undone; nothing is uploaded, deleted or sent over the network. It requires only Python 3.9+ (standard library), runs a loopback-only web UI (`python run.py`), and ships a CLI (`plan / apply / undo / history / migrate`). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/RULES.md](docs/RULES.md) for details.
+JAV Code Purifier × MDCx v3 is a local-first Japanese video product-code file organizer with optional MDCx metadata scraping. It ships two front ends over one backend: a zero-build web UI (`python run.py`) and an optional native PyQt5 desktop client (`python run.py gui`, requires PyQt5). The web/CLI core uses only the Python 3.9+ standard library. Renaming is preview-first, conflict-checked, recorded in SQLite and undoable in strict LIFO order.
+
+MDCx is an optional external GPLv3 project and is **not** bundled or linked: the app invokes its own command-line crawler as a subprocess, normalizes the returned JSON, and caches metadata locally by code. If you need the full MDCx media-library workflow, install MDCx separately and configure it under Settings → MDCx; the app can also launch its desktop workbench. See [docs/MDCX.md](docs/MDCX.md) for the contract and licensing notes, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design details, and [docs/RULES.md](docs/RULES.md) for renaming rules. Test suite: 96 standard-library tests plus an optional PyQt5 offscreen smoke script.
 
 ## License
 
-[MIT](LICENSE) © 2024–2026 naomi032
+本项目 [MIT](LICENSE) © 2024–2026 naomi032。
+
+MDCx 是独立的 GPLv3 项目，并附有额外使用条款（仅学习 / 技术交流、禁止商业用途、请勿在公共社交平台宣传等，以其仓库为准）。本仓库不包含、不修改、不分发 MDCx 源码或二进制；MDCx 需要用户自行安装，并由其自身许可证约束使用。

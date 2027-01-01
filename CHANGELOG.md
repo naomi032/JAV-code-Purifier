@@ -2,6 +2,53 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本遵循语义化版本。
 
+## [3.0.0] — 2027-01-01
+
+把 JAV Code Purifier 从 Web/CLI 文件名整理器扩展为「整理 + 可选 MDCx 元数据刮削」的双界面工作台；WebUI 全面改为 Crossbow 风格，新增原生 PyQt5 桌面 GUI。版本号升至 `3.0.0`。
+
+### Added
+
+- **MDCx 外部引擎桥接** `integrations/mdcx.py`：`MdcxConfig` 校验；MDCx 目录与 Python 解释器自动探测；以 `python -m mdcx.cmd.crawl` 子进程逐站抓取；读取结果文件 JSON 并规范化为标题、原标题、简介、演员、导演、制作 / 发行、系列、发行日期、年份、时长、评分、标签、海报 / 缩略图 / 预告 URL、来源站点、失败站点与抓取时间等字段；多站合并（首个非空字段、tags 并集）；可启动 MDCx 自身桌面程序。
+- **后台刮削服务** `services/scrape.py`：内存任务队列与进度；每批最多 30 个番号、每番号最多 8 个站点；协作式取消；每个成功结果按规范化番号写入本地 SQLite 元数据缓存；bridge 缓存与重置。
+- **元数据缓存**：`Store` schema 升级到 v2，新增 `metadata_cache(code, payload, updated_at)`；读取时按更新时间倒序并附带 `cached_at`。
+- **HTTP API**：`/api/mdcx/status`、`PATCH /api/mdcx/config`、`POST /api/mdcx/launch`、`POST /api/scrape`、`/api/scrape/jobs`、`/api/scrape/jobs/<id>`、取消端点、`/api/metadata`。`/api/bootstrap` 增加 `mdcx_config`。
+- **CLI**：新增 `gui`、`mdcx-status [--json]` 与 `scrape CODES... [--site SITE]... [--json]`；`scrape` 将成功结果缓存到本地。
+- **WebUI Crossbow 风格改版**：新的 `views.js` / `main.js` / `app.css`；顶部导航（概览 / 整理 / 刮削 / 历史 / 规则 / 设置）、引擎状态胶囊、圆角内容画布、底部状态栏；新增概览页（工作流、当前文件夹、MDCx 引擎、最近整理 / 刮削）、刮削页（引擎卡片、番号输入、从当前预览填入、任务进度、元数据缓存卡片）与设置页的 MDCx 集成卡片；保留整理、历史、规则、迁移与弹窗能力；支持深色 / 浅色 / 跟随系统。
+- **原生 PyQt5 桌面 GUI** `gui/app.py` + `gui/theme.py`：与 Web 共用同一后端；六个页面（概览 / 整理 / 刮削 / 历史 / 规则 / 设置）；原生表格 / 进度条 / 复选框；MDCx 设置、启动 MDCx 桌面版、从预览填入番号、任务轮询、缓存查看、应用重命名、历史撤销与迁移；深 / 浅主题；Crossbow 风格 QSS 与色板。
+- **原版图标**：从旧版 `FileRenamer.exe` 的 PE 资源中提取 256×256「AV · purifier」图标，放入 `web/static/assets/`，提供多尺寸 PNG、`icon.ico` 与 `original.ico`；用于 Web 顶栏 / 启动页 / favicon 与 PyQt 窗口图标。
+- **启动保护**：新增 `assets/guard.js`，在模块加载前捕获并显示 JS / 资源错误；`index.html` 启动占位使用原版图标。
+- **测试与冒烟**：新增 `tests/test_mdcx.py`、假 MDCx 包 `tests/fixtures/fake_mdcx/`、API 的 MDCx 流程测试；视图冒烟扩展到 38 种状态；新增 `scripts/check_gui.py`（可选 PyQt5 离屏端到端冒烟与截图）。
+- **CI**：新增 Node 22 / 24 的视图冒烟任务，并在 wheel 冒烟中确认原版图标与 `guard.js` 已随包分发。
+- **文档**：重写 `README.md`；新增 `docs/MDCX.md`；更新 `docs/ARCHITECTURE.md`、截图与版本说明。
+
+### Changed
+
+- 版本从 `2.0.0` 升至 `3.0.0`；`pyproject.toml` 描述更新，新增可选依赖组 `gui = ["PyQt5>=5.15"]`；核心运行时依赖仍为空。
+- Web 视觉语言由暖纸色 / 柿子橙改为 Crossbow 启发的 chrome + 圆角画布 + 扁平描边面板 + 长春花蓝强调色；默认路由改为概览。
+- Web 设置页的 MDCx 表单改为稳定的 6 列网格布局；刮削页标题区只保留「引擎设置」入口，避免操作重复。
+- 测试数量由 v2 的 79 项增至 **96 项标准库测试**（另加可选视图与 GUI 冒烟）。
+
+### Fixed
+
+- Windows 下 `tempfile.mkdtemp` 创建的目录带有限制性 ACL，导致 MDCx 子进程无法写入结果 JSON；桥接改用受控父目录下的普通 `mkdir`，并清理 `scrape-tmp` 结构。
+- CLI `scrape` 将结果缓存到输入番号的规范化形式（例如 `ssis-123` → `SSIS-123`），避免同一番号产生大小写不同的缓存键。
+- GUI 在关闭窗口时可能销毁仍在运行的后台 `QThread`；现在 worker 同时由模块级活动集合持有，`main()` 在事件循环退出后等待其结束。
+- GUI 的 `MainWindow` 初始化中不存在的 `plan.counts` 属性访问、错误的规则标签导入、状态胶囊被拉满顶栏、设置网格列错位与非通用装饰符号等问题。
+- 视图模板中无用的旧侧栏 / hero 样式与状态类已清理；MDCx 状态标签与刮削任务行拥有明确的加载 / 成功 / 失败样式。
+
+### Security / License
+
+- 本项目的 Web / CLI 核心仍不直接访问外部站点；只有用户主动发起刮削时，外部 MDCx 子进程才会访问所配置站点。刮削结果只进入本应用 SQLite 缓存，不写媒体目录、不改名、不自动生成 NFO / 下载图片。
+- MDCx 是 GPLv3（并有额外条款）的独立项目，不随本仓库分发、不被 vendoring / import / 链接；仅由用户自行安装后通过命令行子进程调用。详见 [docs/MDCX.md](docs/MDCX.md)。
+- 新增 GUI 时保持本机信任边界：GUI 不打开监听端口；Web 服务仍只绑定回环地址、校验 Host、`/api/*` 需要会话令牌。
+
+### Compatibility
+
+- 核心仍要求 Python 3.9+（仅标准库）；桌面 GUI 需要 PyQt5 与一个装有它的 Python 解释器，安装在可选依赖组 `[gui]`。
+- SQLite schema v2 自动为旧数据库添加 `metadata_cache` 表；不修改既有 v1/v2 历史或规则数据。
+- 真实站点刮削取决于 MDCx 上游（当前 `pyproject.toml` 要求 Python >= 3.13.4）、站点可达性与代理；实时站点抓取未在本仓库的自动化测试中验证，测试使用确定性假 MDCx 包。MDCx 上游 README 已标注仓库即将归档并指向 Amane。
+- API 与 CLI 的旧有命令保持兼容；新增 `gui`、`mdcx-status`、`scrape` 三个命令。
+
 ## [2.0.0] — 2027-01-01
 
 彻底重构版本：领域逻辑、存储、操作、Web/CLI、界面全部重写，v1 源码归档到 `legacy/v1/`。
@@ -68,4 +115,5 @@
 - 数据格式：v2 使用独立 SQLite 数据库；v1 的 JSON 文件只在显式迁移时被读取，不会被修改。
 - 旧版历史不可撤销；行为差异见 [docs/MIGRATION.md](docs/MIGRATION.md)。
 
+[3.0.0]: https://github.com/naomi032/JAV-code-Purifier/releases/tag/v3.0.0
 [2.0.0]: https://github.com/naomi032/JAV-code-Purifier/releases/tag/v2.0.0

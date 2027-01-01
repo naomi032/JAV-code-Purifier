@@ -2,7 +2,7 @@
 
 import { api } from './api.js';
 import { icon } from './icons.js';
-import { esc, parentOf } from './util.js';
+import { esc } from './util.js';
 import { includedRows, filteredRows, renderShell } from './views.js';
 
 const app = document.getElementById('app');
@@ -12,7 +12,7 @@ const state = {
   boot: null,
   settings: { options: {}, rules: [], last_folder: '', scope: 'files', recursive: false },
   defaults: null,
-  route: 'workbench',
+  route: 'overview',
   folder: '',
   scope: 'files',
   recursive: false,
@@ -33,10 +33,26 @@ const state = {
   rulesForm: { kind: 'replace', find: '', replace: '' },
   tester: { input: 'hhd800.com@SSIS00123.chs.srt', result: null, loading: false },
   migrate: { path: '', busy: false, result: null, error: null },
+  mdcx: null,
+  mdcxLoading: false,
+  mdcxSaving: false,
+  mdcxConfig: null,
+  mdcxForm: { home: '', python: '', sites: '', proxy: '', timeout: 20, retries: 1 },
+  scrape: {
+    codes: '',
+    jobId: null,
+    job: null,
+    jobs: [],
+    cache: [],
+    cacheCount: 0,
+    cacheLoading: false,
+    starting: false,
+    timer: null,
+  },
   themePref: localStorage.getItem('purifier.theme') || 'auto',
-  effectiveTheme: 'light',
+  effectiveTheme: 'dark',
   focus: null,
-  animating: true, // entry animation runs once per view / route change
+  animating: true,
 };
 
 let previewSeq = 0;
@@ -62,17 +78,27 @@ function syncDynamicDom() {
 
 function render() {
   resolveTheme();
-  // The initial splash uses .boot (a centred grid). Once the app is ready the
-  // root must become a normal block, otherwise the whole shell is centred and
-  // shrink-wrapped as a grid item.
   app.classList.remove('boot');
   app.classList.toggle('is-initial', Boolean(state.animating));
   state.animating = false;
+
+  // Keep focus in controls across background re-renders (job polling etc.).
+  const activeElement = document.activeElement;
+  const keepFocus = !state.focus && activeElement && activeElement.id &&
+    (activeElement.tagName === 'INPUT' || activeElement.tagName === 'TEXTAREA' || activeElement.tagName === 'SELECT')
+    ? {
+        id: activeElement.id,
+        start: typeof activeElement.selectionStart === 'number' ? activeElement.selectionStart : null,
+        end: typeof activeElement.selectionEnd === 'number' ? activeElement.selectionEnd : null,
+      }
+    : null;
+
   const previousMain = document.querySelector('.main');
   const scrollTop = previousMain ? previousMain.scrollTop : 0;
   app.innerHTML = renderShell(state);
   const newMain = document.querySelector('.main');
   if (newMain) newMain.scrollTop = scrollTop;
+
   if (state.focus) {
     const spec = state.focus;
     state.focus = null;
@@ -88,6 +114,18 @@ function render() {
         }
       }
     }
+  } else if (keepFocus) {
+    const element = document.getElementById(keepFocus.id);
+    if (element) {
+      element.focus({ preventScroll: true });
+      if (keepFocus.start !== null && element.setSelectionRange) {
+        try {
+          element.setSelectionRange(keepFocus.start, keepFocus.end ?? keepFocus.start);
+        } catch {
+          /* select or non-text control */
+        }
+      }
+    }
   }
   syncDynamicDom();
 }
@@ -98,7 +136,7 @@ function renderFatal(error) {
   app.innerHTML = `
     <div class="fatal">
       <div class="fatal-card">
-        <span class="brand-mark">${icon('sparkles', 22)}</span>
+        <img src="/assets/icon.png" alt="" width="56" height="56">
         <h1>无法启动界面</h1>
         <p>${esc(error?.message || '未知错误')}</p>
         <p class="muted-text">请确认终端中的 JAV Code Purifier 仍在运行，然后刷新页面。</p>
@@ -124,7 +162,7 @@ function toast(message, kind = 'info') {
   const name = kind === 'ok' ? 'checkCircle' : kind === 'danger' || kind === 'warn' ? 'alert' : 'info';
   const element = document.createElement('div');
   element.className = `toast toast-${kind}`;
-  element.innerHTML = `${icon(name, 16)}<span>${esc(message)}</span>`;
+  element.innerHTML = `${icon(name, 15)}<span>${esc(message)}</span>`;
   host.appendChild(element);
   requestAnimationFrame(() => element.classList.add('is-visible'));
   setTimeout(() => {
@@ -138,7 +176,7 @@ function toastError(error) {
 }
 
 // ---------------------------------------------------------------------------
-// Settings & preview
+// Settings & rename preview
 // ---------------------------------------------------------------------------
 
 async function patchSettings(patch) {
@@ -191,14 +229,12 @@ async function preview() {
     } else {
       state.error = error.message;
       state.plan = null;
-      state.loading = false;
       render();
     }
   }
 }
 
 async function selectFolder(path) {
-  const previousRoute = state.route;
   state.folder = path;
   state.plan = null;
   state.overrides = {};
@@ -212,8 +248,6 @@ async function selectFolder(path) {
   if (state.route !== 'workbench') {
     state.route = 'workbench';
     location.hash = '#/workbench';
-  } else if (previousRoute !== 'workbench') {
-    state.route = 'workbench';
   }
   await preview();
 }
@@ -374,7 +408,6 @@ async function undoLatest() {
       return;
     }
     await doUndo(latest.id);
-    if (state.route === 'history') render();
   } catch (error) {
     toastError(error);
   }
@@ -384,10 +417,12 @@ async function undoLatest() {
 // History
 // ---------------------------------------------------------------------------
 
-async function loadHistory() {
-  state.historyLoading = true;
-  state.historyError = null;
-  render();
+async function loadHistory(silent = false) {
+  if (!silent) {
+    state.historyLoading = true;
+    state.historyError = null;
+    if (state.route === 'history') render();
+  }
   try {
     const data = await api('/api/history');
     state.history = data.batches;
@@ -395,7 +430,7 @@ async function loadHistory() {
     state.historyError = error.message;
   } finally {
     state.historyLoading = false;
-    if (state.route === 'history') render();
+    if (state.route === 'history' || state.route === 'overview') render();
   }
 }
 
@@ -432,7 +467,7 @@ async function pickerList(path) {
   if (!state.picker) return;
   state.picker.loading = true;
   state.picker.error = null;
-  state.picker.data = null; // never leave a stale "使用此文件夹" target enabled
+  state.picker.data = null;
   render();
   try {
     const data = await api(`/api/fs/list?path=${encodeURIComponent(path || '')}`);
@@ -464,8 +499,6 @@ async function saveRules(rules) {
 }
 
 async function afterRulesChange() {
-  // A previous tester result was computed with the old rules; never show it
-  // as if it still applied.
   state.tester.result = null;
   if (state.folder) await preview();
   else render();
@@ -572,7 +605,7 @@ async function runMigrate() {
     if (!state.folder && data.settings.last_folder) state.folder = data.settings.last_folder;
     render();
     toast(data.summary.already_imported ? '该目录此前已导入过' : '旧版数据导入完成', 'ok');
-    if (state.route === 'workbench' && state.folder && !state.plan) await preview();
+    if (state.folder && !state.plan) await preview();
   } catch (error) {
     state.migrate.busy = false;
     state.migrate.error = error.message;
@@ -594,12 +627,214 @@ function applyTheme(pref) {
 }
 
 // ---------------------------------------------------------------------------
+// MDCx integration
+// ---------------------------------------------------------------------------
+
+function seedMdcxForm() {
+  const config = state.mdcxConfig;
+  if (!config) return;
+  state.mdcxForm = {
+    home: config.home || '',
+    python: config.python || '',
+    sites: Array.isArray(config.sites) ? config.sites.join(', ') : config.sites || '',
+    proxy: config.proxy || '',
+    timeout: config.timeout ?? 20,
+    retries: config.retries ?? 1,
+  };
+}
+
+async function fetchMdcxStatus(force = false, notify = false) {
+  state.mdcxLoading = true;
+  if (['overview', 'scrape', 'settings'].includes(state.route)) render();
+  try {
+    const data = await api(`/api/mdcx/status${force ? '?refresh=1' : ''}`);
+    state.mdcx = data.status;
+    if (data.config && !state.mdcxSaving) state.mdcxConfig = data.config;
+    if (notify) toast(state.mdcx.available ? `MDCx 已就绪（Python ${state.mdcx.python_version || ''}）` : '没有检测到可用的 MDCx 引擎', state.mdcx.available ? 'ok' : 'warn');
+  } catch (error) {
+    state.mdcx = { available: false, error: error.message, hints: [], issues: [], sites: [], known_sites: [] };
+    if (notify) toastError(error);
+  } finally {
+    state.mdcxLoading = false;
+    if (['overview', 'scrape', 'settings'].includes(state.route)) render();
+  }
+}
+
+async function loadMetadata(silent = false) {
+  if (!silent) {
+    state.scrape.cacheLoading = true;
+    render();
+  }
+  try {
+    const data = await api('/api/metadata?limit=200');
+    state.scrape.cache = data.items || [];
+    state.scrape.cacheCount = data.count ?? state.scrape.cache.length;
+  } catch (error) {
+    if (!silent) toastError(error);
+  } finally {
+    state.scrape.cacheLoading = false;
+    if (state.route === 'scrape' || state.route === 'overview') render();
+  }
+}
+
+async function loadScrapeData() {
+  render();
+  await Promise.allSettled([loadMetadata(true), fetchMdcxStatus(false)]);
+  try {
+    const data = await api('/api/scrape/jobs');
+    state.scrape.jobs = data.jobs || [];
+    const active = state.scrape.jobs.find((job) => ['queued', 'running'].includes(job.status));
+    if (active) {
+      const full = await api(`/api/scrape/jobs/${active.id}`);
+      state.scrape.jobId = full.job.id;
+      state.scrape.job = full.job;
+      scheduleScrapePoll();
+    }
+  } catch {
+    /* job list is best-effort */
+  }
+  if (state.route === 'scrape') render();
+}
+
+function scheduleScrapePoll() {
+  if (state.scrape.timer) clearTimeout(state.scrape.timer);
+  state.scrape.timer = setTimeout(pollScrapeJob, 750);
+}
+
+async function pollScrapeJob() {
+  const id = state.scrape.jobId;
+  if (!id) return;
+  try {
+    const data = await api(`/api/scrape/jobs/${id}`);
+    state.scrape.job = data.job;
+    const active = ['queued', 'running'].includes(data.job.status);
+    if (active) {
+      if (state.route === 'scrape') render();
+      state.scrape.timer = setTimeout(pollScrapeJob, 1100);
+    } else {
+      state.scrape.timer = null;
+      await loadMetadata(true);
+      if (state.route === 'scrape') render();
+      if (data.job.status === 'done') toast(`刮削完成：${data.job.succeeded} 个番号已缓存`, 'ok');
+      else if (data.job.status === 'partial') toast(`部分完成：成功 ${data.job.succeeded}，失败 ${data.job.failed}`, 'warn');
+      else if (data.job.status === 'failed') toast(`刮削失败：${data.job.items.find((item) => item.error)?.error || '所有来源均未返回结果'}`, 'danger');
+    }
+  } catch (error) {
+    state.scrape.timer = null;
+    toastError(error);
+  }
+}
+
+function stopScrapePolling() {
+  if (state.scrape.timer) {
+    clearTimeout(state.scrape.timer);
+    state.scrape.timer = null;
+  }
+}
+
+async function startScrape() {
+  if (state.scrape.starting) return;
+  const codes = [...new Set(
+    (state.scrape.codes || '')
+      .split(/[\s,，、;；]+/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+  )];
+  if (!codes.length) {
+    toast('请输入至少一个番号，例如 SSIS-123', 'warn');
+    return;
+  }
+  if (!state.mdcx || !state.mdcx.available) {
+    toast('MDCx 引擎尚未就绪，请先在设置中配置', 'warn');
+    return;
+  }
+  state.scrape.starting = true;
+  render();
+  try {
+    const data = await api('/api/scrape', { method: 'POST', body: { codes } });
+    state.scrape.starting = false;
+    state.scrape.job = data.job;
+    state.scrape.jobId = data.job.id;
+    state.scrape.jobs = [data.job, ...(state.scrape.jobs || [])].slice(0, 20);
+    render();
+    scheduleScrapePoll();
+    toast(`已开始刮削 ${data.job.total} 个番号`, 'ok');
+  } catch (error) {
+    state.scrape.starting = false;
+    if (error.data?.status) state.mdcx = error.data.status;
+    render();
+    toastError(error);
+  }
+}
+
+async function cancelScrape() {
+  if (!state.scrape.jobId) return;
+  try {
+    const data = await api(`/api/scrape/jobs/${state.scrape.jobId}/cancel`, { method: 'POST', body: {} });
+    state.scrape.job = data.job;
+    render();
+  } catch (error) {
+    toastError(error);
+  }
+}
+
+function usePlanCodes() {
+  const codes = [...new Set((state.plan?.rows || []).map((row) => row.code).filter(Boolean))];
+  if (!codes.length) {
+    toast('当前预览中没有识别到番号', 'warn');
+    return;
+  }
+  state.scrape.codes = codes.join('\n');
+  state.focus = { selector: '#scrape-codes', caret: state.scrape.codes.length };
+  render();
+  toast(`已填入 ${codes.length} 个番号`, 'ok');
+}
+
+async function saveMdcxConfig() {
+  if (state.mdcxSaving) return;
+  const form = state.mdcxForm;
+  state.mdcxSaving = true;
+  render();
+  try {
+    const data = await api('/api/mdcx/config', {
+      method: 'PATCH',
+      body: {
+        home: form.home,
+        python: form.python,
+        sites: form.sites,
+        proxy: form.proxy,
+        timeout: Number(form.timeout) || 20,
+        retries: Number(form.retries) || 0,
+      },
+    });
+    state.mdcxConfig = data.config;
+    state.mdcx = data.status;
+    seedMdcxForm();
+    toast(state.mdcx.available ? 'MDCx 已就绪' : '已保存设置，但 MDCx 仍不可用', state.mdcx.available ? 'ok' : 'warn');
+  } catch (error) {
+    toastError(error);
+  } finally {
+    state.mdcxSaving = false;
+    render();
+  }
+}
+
+async function launchMdcx() {
+  try {
+    await api('/api/mdcx/launch', { method: 'POST', body: {} });
+    toast('已启动 MDCx 桌面版', 'ok');
+  } catch (error) {
+    toastError(error);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Navigation
 // ---------------------------------------------------------------------------
 
 function routeFromHash() {
   const hash = location.hash.replace(/^#\/?/, '');
-  return ['workbench', 'history', 'rules', 'settings'].includes(hash) ? hash : 'workbench';
+  return ['overview', 'workbench', 'scrape', 'history', 'rules', 'settings'].includes(hash) ? hash : 'overview';
 }
 
 function handleRouteChange() {
@@ -610,10 +845,16 @@ function handleRouteChange() {
   state.modal = null;
   state.editing = null;
   state.picker = null;
+  if (state.scrape.timer) stopScrapePolling();
   if (next === 'history') {
     loadHistory();
+  } else if (next === 'scrape') {
+    loadScrapeData();
   } else {
+    if (next === 'settings' && state.mdcxConfig) seedMdcxForm();
     render();
+    if (next === 'overview' && state.history === null) loadHistory(true);
+    if (next !== 'workbench' && !state.mdcx) fetchMdcxStatus(false);
   }
 }
 
@@ -791,6 +1032,27 @@ function handleClick(event) {
     case 'reload-app':
       location.reload();
       break;
+    case 'detect-mdcx':
+      fetchMdcxStatus(true, true);
+      break;
+    case 'start-scrape':
+      startScrape();
+      break;
+    case 'cancel-scrape':
+      cancelScrape();
+      break;
+    case 'refresh-metadata':
+      loadMetadata();
+      break;
+    case 'fill-plan-codes':
+      usePlanCodes();
+      break;
+    case 'save-mdcx':
+      saveMdcxConfig();
+      break;
+    case 'launch-mdcx':
+      launchMdcx();
+      break;
     default:
       break;
   }
@@ -849,14 +1111,18 @@ function handleInput(event) {
     state.rulesForm.find = target.value;
   } else if (kind === 'rule-replace') {
     state.rulesForm.replace = target.value;
+  } else if (kind === 'scrape-codes') {
+    state.scrape.codes = target.value;
+  } else if (kind.startsWith('mdcx-') && kind !== 'mdcx-status') {
+    const key = kind.slice('mdcx-'.length);
+    state.mdcxForm[key] = target.value;
   }
 }
 
 function handleKeydown(event) {
   const target = event.target;
   const inputKind = target instanceof HTMLElement ? target.dataset?.input : undefined;
-  const isTyping =
-    target instanceof HTMLElement && Boolean(target.closest('input, textarea, select, [contenteditable="true"]'));
+  const isTyping = target instanceof HTMLElement && Boolean(target.closest('input, textarea, select, [contenteditable="true"]'));
 
   if (event.key === 'Escape') {
     if (state.applying) return;
@@ -907,6 +1173,11 @@ function handleKeydown(event) {
       runMigrate();
       return;
     }
+    if (inputKind && inputKind.startsWith('mdcx-')) {
+      event.preventDefault();
+      saveMdcxConfig();
+      return;
+    }
   }
 
   const mod = event.ctrlKey || event.metaKey;
@@ -917,7 +1188,7 @@ function handleKeydown(event) {
       openPicker();
       return;
     }
-    if (key === 'z' && !isTyping && state.route === 'workbench' && !state.editing) {
+    if (key === 'z' && !isTyping && ['workbench', 'overview', 'history'].includes(state.route) && !state.editing) {
       event.preventDefault();
       undoLatest();
     }
@@ -930,22 +1201,26 @@ function handleKeydown(event) {
 
 async function init() {
   resolveTheme();
-  history.replaceState(null, '', `#/${routeFromHash()}`);
   state.route = routeFromHash();
+  history.replaceState(null, '', `#/${state.route}`);
   try {
     const boot = await api('/api/bootstrap');
     state.boot = boot;
     state.settings = boot.settings;
     state.defaults = boot.defaults;
+    state.mdcxConfig = boot.mdcx_config || null;
+    seedMdcxForm();
     state.scope = boot.settings.scope || 'files';
     state.recursive = Boolean(boot.settings.recursive);
     state.folder = boot.settings.last_folder || '';
     render();
-    if (state.route === 'history') {
-      loadHistory();
-      if (state.folder) preview();
-    } else if (state.folder) {
-      preview();
+    if (state.route === 'history') loadHistory();
+    else if (state.route === 'scrape') loadScrapeData();
+    if (state.folder) preview();
+    if (state.route !== 'scrape') {
+      loadHistory(true);
+      loadMetadata(true);
+      fetchMdcxStatus(false);
     }
   } catch (error) {
     renderFatal(error);
@@ -965,8 +1240,6 @@ document.addEventListener('input', handleInput);
 document.addEventListener('keydown', handleKeydown);
 document.addEventListener('submit', (event) => event.preventDefault());
 window.addEventListener('hashchange', handleRouteChange);
-
-// Prevent the browser from navigating away when dropping files onto the page.
 window.addEventListener('dragover', (event) => event.preventDefault());
 window.addEventListener('drop', (event) => event.preventDefault());
 

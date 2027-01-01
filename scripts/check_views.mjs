@@ -8,8 +8,36 @@ mkdirSync(outDir, { recursive: true });
 
 const options = { clean_prefix: true, remove_hhb: true, pad_digits: true, clean_decorations: true };
 const boot = {
-  app: 'JAV Code Purifier', version: '2.0.0', data_dir: 'C:/Users/Administrator/AppData/Local/JAVCodePurifier',
+  app: 'JAV Code Purifier', version: '3.0.0', data_dir: 'C:/Users/Administrator/AppData/Local/JAVCodePurifier',
   db_path: 'C:/Users/Administrator/AppData/Local/JAVCodePurifier/purifier.db',
+};
+const mdcxConfig = { home: 'D:\\tools\\mdcx', python: '', sites: ['airav_cc', 'javbus'], proxy: '', timeout: 20, retries: 1 };
+const mdcxOk = {
+  available: true, home: 'D:\\tools\\mdcx', python: 'D:\\tools\\mdcx\\.venv\\Scripts\\python.exe',
+  python_version: '3.13.5', sites: ['airav_cc', 'javbus'], config: mdcxConfig, error: '', issues: [], hints: [],
+  known_sites: ['airav_cc', 'javbus', 'jav321', 'javdb'], checked_at: '2026-01-01T00:00:00+00:00',
+};
+const mdcxOff = {
+  available: false, home: '', python: '', python_version: '', sites: ['airav_cc', 'javbus'], config: mdcxConfig,
+  error: '未找到 MDCx 目录。请先安装 MDCx，或在设置中填写 MDCx 源码目录。', issues: [], hints: ['准备 MDCx 源码', '在 MDCx 目录执行 uv sync'], known_sites: ['airav_cc', 'javbus'], checked_at: '2026-01-01T00:00:00+00:00',
+};
+const metadataItems = [
+  {
+    code: 'SSIS-123', title: 'SSIS-123 示例标题', original_title: 'SSIS-123 示例原标题', actors: ['演员甲', '演员乙'],
+    release: '2026-01-15', studio: '示例制作', publisher: '示例发行', series: '示例系列', runtime: '120', score: '4.5',
+    tags: ['剧情', '高清'], outline: '这是一段示例简介，用于检查元数据卡片的排版与截断。', sites: ['airav_cc', 'javbus'],
+    source: 'airav_cc, javbus', failed_sites: [], fetched_at: '2026-01-01T00:00:00+00:00', cached_at: '2026-01-01T00:00:00+00:00',
+  },
+  { code: 'ABP-001', title: 'ABP-001 另一部示例作品标题更长一些用于测试溢出省略', actors: ['演员丙'], release: '2025-12-01', studio: '示例制作', tags: [], outline: '', sites: ['airav_cc'], source: 'airav_cc', fetched_at: '2026-01-01T00:00:00+00:00', cached_at: '2025-12-31T00:00:00+00:00' },
+];
+const scrapeBase = { codes: 'SSIS-123\nABP-001', jobId: null, job: null, jobs: [], cache: metadataItems, cacheCount: metadataItems.length, cacheLoading: false, starting: false, timer: null };
+const jobRunning = {
+  id: 'abc123def0', status: 'running', codes: ['SSIS-123', 'ABP-001'], sites: ['airav_cc', 'javbus'], total: 2, completed: 1,
+  succeeded: 1, failed: 0, created_at: '2026-01-01T00:00:00+00:00', finished_at: null, error: '', cancel_requested: false,
+  items: [
+    { code: 'SSIS-123', status: 'done', metadata: metadataItems[0], error: '', sites: [] },
+    { code: 'ABP-001', status: 'running', metadata: null, error: '', sites: [] },
+  ],
 };
 function makeState(patch = {}) {
   return {
@@ -23,7 +51,10 @@ function makeState(patch = {}) {
     rulesForm: { kind: 'replace', find: '', replace: '' },
     tester: { input: 'hhd800.com@SSIS00123.chs.srt', result: null, loading: false },
     migrate: { path: '', busy: false, result: null, error: null },
-    themePref: 'light', effectiveTheme: 'light', focus: null,
+    mdcx: mdcxOk, mdcxLoading: false, mdcxSaving: false, mdcxConfig,
+    mdcxForm: { home: 'D:\\tools\\mdcx', python: '', sites: 'airav_cc, javbus', proxy: '', timeout: 20, retries: 1 },
+    scrape: { ...scrapeBase },
+    themePref: 'dark', effectiveTheme: 'dark', focus: null,
     ...patch,
   };
 }
@@ -76,7 +107,16 @@ const rules = [
 ];
 
 const cases = {
-  'hero': { folder: '' },
+  'overview-empty': { route: 'overview', folder: '', plan: null },
+  'overview-loaded': { route: 'overview', folder: 'D:\\Media\\Library', plan, history: historyBatches, scrape: { ...scrapeBase } },
+  'overview-mdcx-off': { route: 'overview', folder: '', mdcx: mdcxOff },
+  'overview-mdcx-wait': { route: 'overview', mdcx: null },
+  'scrape-unavailable': { route: 'scrape', mdcx: mdcxOff, scrape: { ...scrapeBase, cache: [], cacheCount: 0 } },
+  'scrape-available': { route: 'scrape', mdcx: mdcxOk, scrape: { ...scrapeBase } },
+  'scrape-running': { route: 'scrape', mdcx: mdcxOk, plan, scrape: { ...scrapeBase, codes: 'SSIS-123\nABP-001', jobId: 'abc123def0', job: jobRunning } },
+  'scrape-empty': { route: 'scrape', mdcx: mdcxOk, scrape: { ...scrapeBase, codes: '', cache: [], cacheCount: 0 } },
+  'scrape-detect': { route: 'scrape', mdcx: null, mdcxLoading: true, scrape: { ...scrapeBase } },
+  'workbench-empty': { folder: '' },
   'skeleton': { folder: 'D:\\Media\\Library', loading: true },
   'error-state': { folder: 'D:\\Media\\Library', error: '文件夹不存在: D:\\Media\\Library' },
   'empty-plan': { folder: 'D:\\Media\\Library', plan: { ...plan, rows: [], counts: { total: 0, ok: 0, unchanged: 0, conflict: 0, invalid: 0 } } },
@@ -113,7 +153,7 @@ for (const [name, patch] of Object.entries(cases)) {
     const state = makeState(patch);
     const html = renderShell(state);
     if (typeof html !== 'string' || html.length < 200) throw new Error('render too small: ' + html.length);
-    if (!html.includes('class="shell"')) throw new Error('missing shell');
+    if (!html.includes('class="app-frame"')) throw new Error('missing app frame');
     if (/undefined|\[object Object\]|NaN/.test(html)) throw new Error('suspicious token in HTML: ' + (html.match(/.{0,40}(undefined|\[object Object\]|NaN).{0,40}/) || [])[0]);
     writeFileSync(`${outDir}${name}.html`, html);
     console.log(`OK   ${name.padEnd(22)} ${html.length} chars`);
