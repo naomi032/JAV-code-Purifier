@@ -287,6 +287,23 @@ class MdcxBridge:
         if home is not None:
             previous = env.get("PYTHONPATH", "")
             env["PYTHONPATH"] = str(home) + (os.pathsep + previous if previous else "")
+        # Patchright/Playwright creates browser artifact and profile
+        # directories with mkdtemp.  The user's default Windows TEMP can be
+        # unavailable to a child process (controlled folders, sandboxed
+        # launchers, strict ACLs), which surfaces as
+        # "BrowserType.launch: EPERM: operation not permitted, mkdtemp".
+        # Give MDCx a dedicated, plainly-created writable temp directory under
+        # our data directory instead.  Do not use tempfile.mkdtemp here: on
+        # Windows it may install an ACL that the child process cannot write.
+        if self.data_dir is not None:
+            temp_dir = Path(self.data_dir) / "mdcx-tmp"
+            try:
+                temp_dir.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
+            else:
+                for key in ("TEMP", "TMP", "TMPDIR"):
+                    env[key] = str(temp_dir)
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
         return env

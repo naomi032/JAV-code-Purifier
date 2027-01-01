@@ -137,6 +137,8 @@ Test-Path "D:\tools\mdcx-new\mdcx\cmd\crawl.py"       # 应为 True
 Test-Path "D:\tools\mdcx-new\.venv\Scripts\python.exe" # 执行 uv sync 后应为 True
 ```
 
+MDCx 的抓取流程会通过 Patchright 启动本机 **Google Chrome**，因此还需要已安装 Chrome。应用会把 MDCx 子进程的临时目录固定到 `<应用数据目录>\mdcx-tmp`；如果曾在任务中看到 `BrowserType.launch: EPERM ... mkdtemp`，更新到当前版本并在重启应用后重试即可。
+
 命令行也可以检测：
 
 ```bash
@@ -245,7 +247,7 @@ src/javpurifier/
 │  ├─ app.py             PyQt5 主窗口与六个页面
 │  └─ theme.py           Crossbow 风格色板 / QSS / 字体加载
 ├─ __main__.py           CLI（serve / gui / plan / apply / undo / history / migrate / mdcx-status / scrape）
-tests/                   单元、API、迁移、MDCx 桥接与假 MDCx 端到端测试（98 项）
+tests/                   单元、API、迁移、MDCx 桥接与假 MDCx 端到端测试（99 项）
 tests/fixtures/fake_mdcx/ 测试与 GUI 冒烟使用的确定性假 MDCx 包
 scripts/                 check_views.mjs（视图冒烟）与 check_gui.py（PyQt5 离屏冒烟 / 截图）
 docs/                    架构、规则、迁移、MDCx、发布说明与截图
@@ -262,7 +264,7 @@ legacy/v1/               原始 v1 脚本（归档，不参与运行）
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-当前包含 **98 项**测试，覆盖规则幂等性与边界、冲突 / 重复 / 手动覆盖、大小写重命名、历史与后进先出撤销、HTTP 令牌 / Host / 路径穿越 / CSP、两种旧版历史导入，以及 MDCx 配置校验、假 MDCx 子进程、刮削任务、取消、元数据缓存和 API 流程。测试使用仓库中的确定性假 MDCx 包，不会访问真实站点。
+当前包含 **99 项**测试，覆盖规则幂等性与边界、冲突 / 重复 / 手动覆盖、大小写重命名、历史与后进先出撤销、HTTP 令牌 / Host / 路径穿越 / CSP、两种旧版历史导入，以及 MDCx 配置校验、假 MDCx 子进程、刮削任务、取消、元数据缓存和 API 流程。测试使用仓库中的确定性假 MDCx 包，不会访问真实站点。
 
 前端纯视图冒烟（需要 Node.js 18+）：
 
@@ -288,7 +290,7 @@ python scripts/check_gui.py --work .tmp/gui-smoke
 
 JAV Code Purifier × MDCx v3 is a local-first Japanese video product-code file organizer with optional MDCx metadata scraping. It ships two front ends over one backend: a zero-build web UI (`python run.py`) and an optional native PyQt5 desktop client (`python run.py gui`, requires PyQt5). The web/CLI core uses only the Python 3.9+ standard library. Renaming is preview-first, conflict-checked, recorded in SQLite and undoable in strict LIFO order.
 
-MDCx is an optional external GPLv3 project ([longyudev/mdcx-new](https://github.com/longyudev/mdcx-new), a maintained fork of `sqzw-x/mdcx`) and is **not** bundled or linked: the app invokes its own command-line crawler as a subprocess, normalizes the returned JSON, and caches metadata locally by code. The Release `.exe` is a GUI-only PyInstaller build and cannot be used as the CLI bridge; configure a source checkout with a Python 3.13.4+ environment containing `mdcx/cmd/crawl.py`. If you need the full MDCx media-library workflow, run MDCx itself; the app can also launch its desktop workbench from a source checkout. See [docs/MDCX.md](docs/MDCX.md) for the contract and licensing notes, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design details, and [docs/RULES.md](docs/RULES.md) for renaming rules. Test suite: 98 standard-library tests plus an optional PyQt5 offscreen smoke script.
+MDCx is an optional external GPLv3 project ([longyudev/mdcx-new](https://github.com/longyudev/mdcx-new), a maintained fork of `sqzw-x/mdcx`) and is **not** bundled or linked: the app invokes its own command-line crawler as a subprocess, normalizes the returned JSON, and caches metadata locally by code. The Release `.exe` is a GUI-only PyInstaller build and cannot be used as the CLI bridge; configure a source checkout with a Python 3.13.4+ environment containing `mdcx/cmd/crawl.py`, and keep Google Chrome installed (MDCx starts it through Patchright when crawling). If you need the full MDCx media-library workflow, run MDCx itself; the app can also launch its desktop workbench from a source checkout. See [docs/MDCX.md](docs/MDCX.md) for the contract and licensing notes, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design details, and [docs/RULES.md](docs/RULES.md) for renaming rules. Test suite: 99 standard-library tests plus an optional PyQt5 offscreen smoke script.
 
 ## License
 

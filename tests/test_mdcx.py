@@ -118,6 +118,15 @@ class MdcxBridgeTests(unittest.TestCase):
             resolved = bridge.resolve_home()
         self.assertEqual(resolved, home)
 
+    def test_subprocess_env_gets_writable_temp_directory(self):
+        data_dir = self.ws.path / "data"
+        bridge = MdcxBridge(make_config(), data_dir=data_dir)
+        env = bridge._env(FAKE_HOME)
+        expected = data_dir / "mdcx-tmp"
+        self.assertTrue(expected.is_dir())
+        for key in ("TEMP", "TMP", "TMPDIR"):
+            self.assertEqual(os.path.normcase(os.path.abspath(env[key])), os.path.normcase(str(expected)))
+
     def test_search_merges_multiple_sites(self):
         outcome = self.bridge.search("ssis-123", ["airav_cc", "javbus"])
         self.assertTrue(outcome["ok"], outcome)
