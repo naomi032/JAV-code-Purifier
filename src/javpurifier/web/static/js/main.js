@@ -33,22 +33,6 @@ const state = {
   rulesForm: { kind: 'replace', find: '', replace: '' },
   tester: { input: 'hhd800.com@SSIS00123.chs.srt', result: null, loading: false },
   migrate: { path: '', busy: false, result: null, error: null },
-  mdcx: null,
-  mdcxLoading: false,
-  mdcxSaving: false,
-  mdcxConfig: null,
-  mdcxForm: { home: '', python: '', sites: '', proxy: '', timeout: 20, retries: 1 },
-  scrape: {
-    codes: '',
-    jobId: null,
-    job: null,
-    jobs: [],
-    cache: [],
-    cacheCount: 0,
-    cacheLoading: false,
-    starting: false,
-    timer: null,
-  },
   themePref: localStorage.getItem('purifier.theme') || 'auto',
   effectiveTheme: 'dark',
   focus: null,
@@ -306,6 +290,14 @@ async function resetRow(id) {
   await preview();
 }
 
+async function resetOverrides() {
+  if (!Object.keys(state.overrides || {}).length) return;
+  state.overrides = {};
+  state.editing = null;
+  await preview();
+  toast('已清除全部手动修改，恢复推荐名称', 'ok');
+}
+
 // ---------------------------------------------------------------------------
 // Apply / undo
 // ---------------------------------------------------------------------------
@@ -371,20 +363,20 @@ async function doUndo(batchId) {
     state.modal = null;
     if (data.history) state.history = data.history;
     const result = data.result;
-    if (state.route === 'workbench') {
-      if (data.plan && state.folder && normalizeFolder(data.plan.folder) === normalizeFolder(state.folder)) {
-        state.plan = data.plan;
-        state.scope = data.plan.scope;
-        state.recursive = Boolean(data.plan.recursive);
-        state.overrides = {};
-        state.excluded = new Set();
-        state.editing = null;
-        render();
-      } else if (state.folder) {
-        await preview();
-      } else {
-        render();
-      }
+    // An undo can be triggered from History (or by Ctrl+Z on any page). Keep
+    // the cached preview in sync whenever the undone batch belongs to the
+    // folder currently shown, so returning to Workbench never shows the
+    // pre-undo names.
+    if (data.plan && state.folder && normalizeFolder(data.plan.folder) === normalizeFolder(state.folder)) {
+      state.plan = data.plan;
+      state.scope = data.plan.scope;
+      state.recursive = Boolean(data.plan.recursive);
+      state.overrides = {};
+      state.excluded = new Set();
+      state.editing = null;
+      render();
+    } else if (state.route === 'workbench' && state.folder) {
+      await preview();
     } else {
       render();
     }
@@ -627,214 +619,12 @@ function applyTheme(pref) {
 }
 
 // ---------------------------------------------------------------------------
-// MDCx integration
-// ---------------------------------------------------------------------------
-
-function seedMdcxForm() {
-  const config = state.mdcxConfig;
-  if (!config) return;
-  state.mdcxForm = {
-    home: config.home || '',
-    python: config.python || '',
-    sites: Array.isArray(config.sites) ? config.sites.join(', ') : config.sites || '',
-    proxy: config.proxy || '',
-    timeout: config.timeout ?? 20,
-    retries: config.retries ?? 1,
-  };
-}
-
-async function fetchMdcxStatus(force = false, notify = false) {
-  state.mdcxLoading = true;
-  if (['overview', 'scrape', 'settings'].includes(state.route)) render();
-  try {
-    const data = await api(`/api/mdcx/status${force ? '?refresh=1' : ''}`);
-    state.mdcx = data.status;
-    if (data.config && !state.mdcxSaving) state.mdcxConfig = data.config;
-    if (notify) toast(state.mdcx.available ? `MDCx 已就绪（Python ${state.mdcx.python_version || ''}）` : '没有检测到可用的 MDCx 引擎', state.mdcx.available ? 'ok' : 'warn');
-  } catch (error) {
-    state.mdcx = { available: false, error: error.message, hints: [], issues: [], sites: [], known_sites: [] };
-    if (notify) toastError(error);
-  } finally {
-    state.mdcxLoading = false;
-    if (['overview', 'scrape', 'settings'].includes(state.route)) render();
-  }
-}
-
-async function loadMetadata(silent = false) {
-  if (!silent) {
-    state.scrape.cacheLoading = true;
-    render();
-  }
-  try {
-    const data = await api('/api/metadata?limit=200');
-    state.scrape.cache = data.items || [];
-    state.scrape.cacheCount = data.count ?? state.scrape.cache.length;
-  } catch (error) {
-    if (!silent) toastError(error);
-  } finally {
-    state.scrape.cacheLoading = false;
-    if (state.route === 'scrape' || state.route === 'overview') render();
-  }
-}
-
-async function loadScrapeData() {
-  render();
-  await Promise.allSettled([loadMetadata(true), fetchMdcxStatus(false)]);
-  try {
-    const data = await api('/api/scrape/jobs');
-    state.scrape.jobs = data.jobs || [];
-    const active = state.scrape.jobs.find((job) => ['queued', 'running'].includes(job.status));
-    if (active) {
-      const full = await api(`/api/scrape/jobs/${active.id}`);
-      state.scrape.jobId = full.job.id;
-      state.scrape.job = full.job;
-      scheduleScrapePoll();
-    }
-  } catch {
-    /* job list is best-effort */
-  }
-  if (state.route === 'scrape') render();
-}
-
-function scheduleScrapePoll() {
-  if (state.scrape.timer) clearTimeout(state.scrape.timer);
-  state.scrape.timer = setTimeout(pollScrapeJob, 750);
-}
-
-async function pollScrapeJob() {
-  const id = state.scrape.jobId;
-  if (!id) return;
-  try {
-    const data = await api(`/api/scrape/jobs/${id}`);
-    state.scrape.job = data.job;
-    const active = ['queued', 'running'].includes(data.job.status);
-    if (active) {
-      if (state.route === 'scrape') render();
-      state.scrape.timer = setTimeout(pollScrapeJob, 1100);
-    } else {
-      state.scrape.timer = null;
-      await loadMetadata(true);
-      if (state.route === 'scrape') render();
-      if (data.job.status === 'done') toast(`刮削完成：${data.job.succeeded} 个番号已缓存`, 'ok');
-      else if (data.job.status === 'partial') toast(`部分完成：成功 ${data.job.succeeded}，失败 ${data.job.failed}`, 'warn');
-      else if (data.job.status === 'failed') toast(`刮削失败：${data.job.items.find((item) => item.error)?.error || '所有来源均未返回结果'}`, 'danger');
-    }
-  } catch (error) {
-    state.scrape.timer = null;
-    toastError(error);
-  }
-}
-
-function stopScrapePolling() {
-  if (state.scrape.timer) {
-    clearTimeout(state.scrape.timer);
-    state.scrape.timer = null;
-  }
-}
-
-async function startScrape() {
-  if (state.scrape.starting) return;
-  const codes = [...new Set(
-    (state.scrape.codes || '')
-      .split(/[\s,，、;；]+/)
-      .map((item) => item.trim())
-      .filter(Boolean)
-  )];
-  if (!codes.length) {
-    toast('请输入至少一个番号，例如 SSIS-123', 'warn');
-    return;
-  }
-  if (!state.mdcx || !state.mdcx.available) {
-    toast('MDCx 引擎尚未就绪，请先在设置中配置', 'warn');
-    return;
-  }
-  state.scrape.starting = true;
-  render();
-  try {
-    const data = await api('/api/scrape', { method: 'POST', body: { codes } });
-    state.scrape.starting = false;
-    state.scrape.job = data.job;
-    state.scrape.jobId = data.job.id;
-    state.scrape.jobs = [data.job, ...(state.scrape.jobs || [])].slice(0, 20);
-    render();
-    scheduleScrapePoll();
-    toast(`已开始刮削 ${data.job.total} 个番号`, 'ok');
-  } catch (error) {
-    state.scrape.starting = false;
-    if (error.data?.status) state.mdcx = error.data.status;
-    render();
-    toastError(error);
-  }
-}
-
-async function cancelScrape() {
-  if (!state.scrape.jobId) return;
-  try {
-    const data = await api(`/api/scrape/jobs/${state.scrape.jobId}/cancel`, { method: 'POST', body: {} });
-    state.scrape.job = data.job;
-    render();
-  } catch (error) {
-    toastError(error);
-  }
-}
-
-function usePlanCodes() {
-  const codes = [...new Set((state.plan?.rows || []).map((row) => row.code).filter(Boolean))];
-  if (!codes.length) {
-    toast('当前预览中没有识别到番号', 'warn');
-    return;
-  }
-  state.scrape.codes = codes.join('\n');
-  state.focus = { selector: '#scrape-codes', caret: state.scrape.codes.length };
-  render();
-  toast(`已填入 ${codes.length} 个番号`, 'ok');
-}
-
-async function saveMdcxConfig() {
-  if (state.mdcxSaving) return;
-  const form = state.mdcxForm;
-  state.mdcxSaving = true;
-  render();
-  try {
-    const data = await api('/api/mdcx/config', {
-      method: 'PATCH',
-      body: {
-        home: form.home,
-        python: form.python,
-        sites: form.sites,
-        proxy: form.proxy,
-        timeout: Number(form.timeout) || 20,
-        retries: Number(form.retries) || 0,
-      },
-    });
-    state.mdcxConfig = data.config;
-    state.mdcx = data.status;
-    seedMdcxForm();
-    toast(state.mdcx.available ? 'MDCx 已就绪' : '已保存设置，但 MDCx 仍不可用', state.mdcx.available ? 'ok' : 'warn');
-  } catch (error) {
-    toastError(error);
-  } finally {
-    state.mdcxSaving = false;
-    render();
-  }
-}
-
-async function launchMdcx() {
-  try {
-    await api('/api/mdcx/launch', { method: 'POST', body: {} });
-    toast('已启动 MDCx 桌面版', 'ok');
-  } catch (error) {
-    toastError(error);
-  }
-}
-
-// ---------------------------------------------------------------------------
 // Navigation
 // ---------------------------------------------------------------------------
 
 function routeFromHash() {
   const hash = location.hash.replace(/^#\/?/, '');
-  return ['overview', 'workbench', 'scrape', 'history', 'rules', 'settings'].includes(hash) ? hash : 'overview';
+  return ['overview', 'workbench', 'history', 'rules', 'settings'].includes(hash) ? hash : 'overview';
 }
 
 function handleRouteChange() {
@@ -845,16 +635,11 @@ function handleRouteChange() {
   state.modal = null;
   state.editing = null;
   state.picker = null;
-  if (state.scrape.timer) stopScrapePolling();
   if (next === 'history') {
     loadHistory();
-  } else if (next === 'scrape') {
-    loadScrapeData();
   } else {
-    if (next === 'settings' && state.mdcxConfig) seedMdcxForm();
     render();
     if (next === 'overview' && state.history === null) loadHistory(true);
-    if (next !== 'workbench' && !state.mdcx) fetchMdcxStatus(false);
   }
 }
 
@@ -948,6 +733,9 @@ function handleClick(event) {
     case 'reset-row':
       resetRow(button.dataset.id);
       break;
+    case 'reset-overrides':
+      resetOverrides();
+      break;
     case 'open-row-folder': {
       const row = state.plan?.rows.find((item) => item.id === button.dataset.id);
       if (!row) break;
@@ -1032,27 +820,6 @@ function handleClick(event) {
     case 'reload-app':
       location.reload();
       break;
-    case 'detect-mdcx':
-      fetchMdcxStatus(true, true);
-      break;
-    case 'start-scrape':
-      startScrape();
-      break;
-    case 'cancel-scrape':
-      cancelScrape();
-      break;
-    case 'refresh-metadata':
-      loadMetadata();
-      break;
-    case 'fill-plan-codes':
-      usePlanCodes();
-      break;
-    case 'save-mdcx':
-      saveMdcxConfig();
-      break;
-    case 'launch-mdcx':
-      launchMdcx();
-      break;
     default:
       break;
   }
@@ -1111,11 +878,6 @@ function handleInput(event) {
     state.rulesForm.find = target.value;
   } else if (kind === 'rule-replace') {
     state.rulesForm.replace = target.value;
-  } else if (kind === 'scrape-codes') {
-    state.scrape.codes = target.value;
-  } else if (kind.startsWith('mdcx-') && kind !== 'mdcx-status') {
-    const key = kind.slice('mdcx-'.length);
-    state.mdcxForm[key] = target.value;
   }
 }
 
@@ -1173,11 +935,6 @@ function handleKeydown(event) {
       runMigrate();
       return;
     }
-    if (inputKind && inputKind.startsWith('mdcx-')) {
-      event.preventDefault();
-      saveMdcxConfig();
-      return;
-    }
   }
 
   const mod = event.ctrlKey || event.metaKey;
@@ -1208,20 +965,12 @@ async function init() {
     state.boot = boot;
     state.settings = boot.settings;
     state.defaults = boot.defaults;
-    state.mdcxConfig = boot.mdcx_config || null;
-    seedMdcxForm();
     state.scope = boot.settings.scope || 'files';
     state.recursive = Boolean(boot.settings.recursive);
     state.folder = boot.settings.last_folder || '';
     render();
-    if (state.route === 'history') loadHistory();
-    else if (state.route === 'scrape') loadScrapeData();
     if (state.folder) preview();
-    if (state.route !== 'scrape') {
-      loadHistory(true);
-      loadMetadata(true);
-      fetchMdcxStatus(false);
-    }
+    loadHistory(true);
   } catch (error) {
     renderFatal(error);
   }

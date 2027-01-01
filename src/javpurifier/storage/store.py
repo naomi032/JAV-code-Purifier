@@ -20,7 +20,7 @@ from typing import Any, Dict, Iterable, List, Optional, Union
 
 from ..core.models import BatchSummary, CustomRule, Options, normalize_custom_rules
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SETTING_KEYS = ("options", "last_folder", "scope", "recursive", "legacy_imports")
 
@@ -66,12 +66,6 @@ CREATE TABLE IF NOT EXISTS batch_entries (
 
 CREATE INDEX IF NOT EXISTS idx_entries_batch ON batch_entries(batch_id, seq);
 CREATE INDEX IF NOT EXISTS idx_batches_status ON batches(status, id);
-
-CREATE TABLE IF NOT EXISTS metadata_cache (
-    code       TEXT PRIMARY KEY,
-    payload    TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
 """
 
 
@@ -112,6 +106,12 @@ class Store:
         with self._lock, self._connection() as connection:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript(_SCHEMA)
+            # The v3.0 experiment stored optional MDCx metadata in this
+            # database.  MDCx integration has been removed; clean up its cache
+            # and settings when an old database is opened.  History, rules and
+            # user preferences are untouched.
+            connection.execute("DROP TABLE IF EXISTS metadata_cache")
+            connection.execute("DELETE FROM settings WHERE key = 'mdcx'")
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             connection.commit()
 
@@ -318,64 +318,6 @@ class Store:
                 (status, undone_at, int(batch_id)),
             )
             connection.commit()
-
-    # ------------------------------------------------------------------ metadata
-    def save_metadata(self, code: str, payload: Dict[str, Any]) -> None:
-        """Insert or replace cached metadata for a code (from the MDCx bridge)."""
-
-        code = str(code).strip()
-        if not code:
-            raise ValueError("metadata code must not be empty")
-        serialized = json.dumps(payload, ensure_ascii=False)
-        with self._lock, self._connection() as connection:
-            connection.execute(
-                "INSERT INTO metadata_cache(code, payload, updated_at) VALUES(?, ?, ?) "
-                "ON CONFLICT(code) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at",
-                (code, serialized, utc_now()),
-            )
-            connection.commit()
-
-    def get_metadata(self, code: str) -> Optional[Dict[str, Any]]:
-        with self._lock, self._connection() as connection:
-            row = connection.execute(
-                "SELECT payload, updated_at FROM metadata_cache WHERE code = ?", (str(code).strip(),)
-            ).fetchone()
-        if row is None:
-            return None
-        try:
-            payload = json.loads(row["payload"])
-        except (TypeError, ValueError):
-            return None
-        if isinstance(payload, dict):
-            payload = dict(payload)
-            payload.setdefault("cached_at", row["updated_at"])
-            return payload
-        return None
-
-    def list_metadata(self, limit: int = 200) -> List[Dict[str, Any]]:
-        limit = max(1, min(int(limit), 1000))
-        with self._lock, self._connection() as connection:
-            rows = connection.execute(
-                "SELECT code, payload, updated_at FROM metadata_cache ORDER BY updated_at DESC, code ASC LIMIT ?",
-                (limit,),
-            ).fetchall()
-        items: List[Dict[str, Any]] = []
-        for row in rows:
-            try:
-                payload = json.loads(row["payload"])
-            except (TypeError, ValueError):
-                continue
-            if isinstance(payload, dict):
-                payload = dict(payload)
-                payload.setdefault("code", row["code"])
-                payload["cached_at"] = row["updated_at"]
-                items.append(payload)
-        return items
-
-    def metadata_count(self) -> int:
-        with self._lock, self._connection() as connection:
-            row = connection.execute("SELECT COUNT(*) AS total FROM metadata_cache").fetchone()
-        return int(row["total"]) if row else 0
 
     def close(self) -> None:  # pragma: no cover - convenience
         """Reserved for symmetry; connections are opened per operation."""

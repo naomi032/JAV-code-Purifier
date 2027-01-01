@@ -1,8 +1,8 @@
-"""Native PyQt5 desktop GUI for Code Purifier × MDCx.
+"""Native PyQt5 desktop GUI for JAV Code Purifier.
 
 The desktop client is a first-class front end: it calls the same domain
-engine, SQLite store, safe rename operations and MDCx scraping service as the
-web UI. It is optional (``pip install .[gui]`` / PyQt5) and follows the
+engine, SQLite store and safe rename operations as the web UI. It is optional
+(``pip install .[gui]`` / PyQt5) and follows the
 Crossbow-inspired visual language: chrome top bar, rounded content canvas,
 flat bordered panels, compact typography and a restrained periwinkle accent.
 """
@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from PyQt5.QtCore import QObject, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt5.QtCore import QSize, Qt, QTimer, QUrl
 from PyQt5.QtGui import QColor, QDesktopServices, QFont, QIcon
 from PyQt5.QtWidgets import (
     QAbstractItemView,
@@ -26,20 +26,15 @@ from PyQt5.QtWidgets import (
     QComboBox,
     QFileDialog,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
-    QListWidgetItem,
     QMainWindow,
     QMessageBox,
-    QPlainTextEdit,
-    QProgressBar,
     QPushButton,
     QScrollArea,
-    QSpinBox,
     QSizePolicy,
     QStackedWidget,
     QTableWidget,
@@ -51,11 +46,9 @@ from PyQt5.QtWidgets import (
 from .. import APP_NAME, __version__
 from ..core.models import Scope
 from ..core.planner import build_plan
-from ..integrations.mdcx import MdcxConfig, MdcxError
 from ..migrate import MigrationError, import_legacy
 from ..operations import OperationError, apply_plan, undo_batch
 from ..paths import default_db_path, normalize_path
-from ..services.scrape import ScrapeService
 from ..storage.store import Store
 from . import theme
 
@@ -72,24 +65,10 @@ OPTION_DEFS = [
 NAV_ITEMS = [
     ("overview", "概览"),
     ("workbench", "整理"),
-    ("scrape", "刮削"),
     ("history", "历史"),
     ("rules", "规则"),
     ("settings", "设置"),
 ]
-JOB_STATUS_TEXT = {
-    "queued": "排队中",
-    "running": "刮削中",
-    "done": "已完成",
-    "partial": "部分完成",
-    "failed": "失败",
-    "cancelled": "已取消",
-}
-ITEM_STATUS_TEXT = {"pending": "等待", "running": "刮削中", "done": "完成", "failed": "失败", "cancelled": "已取消"}
-# Module-level references keep QThread wrappers alive until ``main`` can join
-# them after the Qt event loop exits (closing a window during a probe must not
-# destroy a running QThread).
-_LIVE_WORKERS: set = set()
 
 
 # ---------------------------------------------------------------------------
@@ -242,21 +221,6 @@ class StatBox(QWidget):
         self.value.setText(str(value))
 
 
-class Worker(QThread):
-    succeeded = pyqtSignal(object)
-    failed = pyqtSignal(str)
-
-    def __init__(self, fn: Callable[[], Any], parent: Optional[QObject] = None):
-        super().__init__(parent)
-        self._fn = fn
-
-    def run(self) -> None:  # noqa: D401
-        try:
-            self.succeeded.emit(self._fn())
-        except Exception as error:  # noqa: BLE001
-            self.failed.emit(str(error))
-
-
 def _fmt_time(value: Any) -> str:
     if not value:
         return "—"
@@ -265,18 +229,6 @@ def _fmt_time(value: Any) -> str:
         return parsed.astimezone().strftime("%Y-%m-%d %H:%M")
     except ValueError:
         return str(value)
-
-
-def _current_status_chip(status: str) -> str:
-    if status == "done":
-        return "ok"
-    if status in ("partial", "cancelled"):
-        return "warn"
-    if status == "failed":
-        return "bad"
-    if status in ("queued", "running"):
-        return "info"
-    return "muted"
 
 
 # ---------------------------------------------------------------------------
@@ -313,7 +265,7 @@ class PageBase(QWidget):
 class OverviewPage(PageBase):
     def __init__(self, main: "MainWindow"):
         super().__init__(main)
-        self.heading("概览", "文件名净化、MDCx 元数据刮削与可撤销的整理记录，都在这个本地工作台里。")
+        self.heading("概览", "从一个文件夹开始：扫描、净化番号、检查冲突，再安全地应用并随时撤销。")
 
         top = QHBoxLayout()
         top.setSpacing(14)
@@ -325,8 +277,8 @@ class OverviewPage(PageBase):
         self.nodes = [
             FlowNode("01", "原文件"),
             FlowNode("02", "番号净化"),
-            FlowNode("03", "MDCx 元数据"),
-            FlowNode("04", "媒体库"),
+            FlowNode("03", "冲突检查"),
+            FlowNode("04", "安全重命名"),
         ]
         for index, node in enumerate(self.nodes):
             flow_row.addWidget(node, 1)
@@ -342,7 +294,7 @@ class OverviewPage(PageBase):
         actions.setSpacing(8)
         actions.addWidget(button("选择文件夹", "primary", self.main.select_folder_dialog))
         actions.addWidget(button("打开整理", None, lambda: self.main.show_page("workbench")))
-        actions.addWidget(button("开始刮削", None, lambda: self.main.show_page("scrape")))
+        actions.addWidget(button("管理规则", None, lambda: self.main.show_page("rules")))
         actions.addStretch(1)
         flow_card.body.addLayout(actions)
         top.addWidget(flow_card, 1)
@@ -367,20 +319,12 @@ class OverviewPage(PageBase):
         self.folder_card.body.addWidget(self.folder_button)
         side.addWidget(self.folder_card)
 
-        self.engine_card = Card("MDCx 引擎", right=button("配置 →", "flat", lambda: self.main.show_page("settings"), small=True))
-        self.engine_status_row = QHBoxLayout()
-        self.engine_dot = label("●", "dot", dot="muted")
-        self.engine_status_text = label("正在检测 MDCx 引擎…", "h2")
-        self.engine_status_row.addWidget(self.engine_dot)
-        self.engine_status_row.addWidget(self.engine_status_text, 1)
-        self.engine_card.body.addLayout(self.engine_status_row)
-        self.engine_path = ElidedLabel("")
-        self.engine_path.setProperty("mono", True)
-        self.engine_path.setProperty("role", "dim")
-        self.engine_card.body.addWidget(self.engine_path)
-        self.engine_note = _wrap_label("", "sub")
-        self.engine_card.body.addWidget(self.engine_note)
-        side.addWidget(self.engine_card)
+        self.rules_card = Card("规则概览", right=button("配置 →", "flat", lambda: self.main.show_page("rules"), small=True))
+        self.rules_summary = label("正在读取规则…", "h2")
+        self.rules_detail = _wrap_label("", "sub")
+        self.rules_card.body.addWidget(self.rules_summary)
+        self.rules_card.body.addWidget(self.rules_detail)
+        side.addWidget(self.rules_card)
         side.addStretch(1)
         top.addLayout(side)
         self.root.addLayout(top)
@@ -393,11 +337,16 @@ class OverviewPage(PageBase):
         history_card.body.addLayout(self.recent_history)
         bottom.addWidget(history_card, 1)
 
-        meta_card = Card("最近刮削", right=button("打开刮削 →", "flat", lambda: self.main.show_page("scrape"), small=True))
-        self.recent_meta = QVBoxLayout()
-        self.recent_meta.setSpacing(2)
-        meta_card.body.addLayout(self.recent_meta)
-        bottom.addWidget(meta_card, 1)
+        safety_card = Card("安全保护", "应用前按磁盘现状重新计算，只做同目录改名。")
+        safety_card.body.addWidget(
+            _wrap_label(
+                "• 只读扫描，不读取文件内容，不删除、不移动文件。\n"
+                "• 重复目标、已存在目标、非法名称与系统保留名会提前拦截。\n"
+                "• 每批写入本地历史，可按后进先出整批撤销。",
+                "sub",
+            )
+        )
+        bottom.addWidget(safety_card, 1)
         self.root.addLayout(bottom)
         self.root.addStretch(1)
 
@@ -448,6 +397,7 @@ class OverviewPage(PageBase):
             self.folder_button.setVisible(True)
             for key in ("total", "ok", "issues"):
                 self._stat_labels[key].setText("—")
+
         history = self.main.store.list_batches(limit=4)
         self._clear_layout(self.recent_history)
         if not history:
@@ -458,45 +408,44 @@ class OverviewPage(PageBase):
                 status = "已应用" if batch.status == "applied" else "已撤销" if batch.status == "undone" else "部分撤销" if batch.status == "partially_undone" else "旧版存档"
                 chip = ("已应用", "ok") if batch.id == (latest.id if latest else -1) else (status, "muted")
                 self.recent_history.addWidget(self._mini_row(f"#{batch.id}", f"{batch.total} 项重命名", f"{_fmt_time(batch.created_at)} · {batch.folder}", chip))
-        cache = self.main.store.list_metadata(limit=4)
-        self._clear_layout(self.recent_meta)
-        if not cache:
-            self.recent_meta.addWidget(_wrap_label("还没有缓存的元数据。打开刮削页，输入番号即可通过 MDCx 获取。", "sub"))
+
+        options = self.main.store.get_options()
+        rules = self.main.store.get_rules()
+        enabled = sum(1 for key, *_rest in OPTION_DEFS if getattr(options, key, False))
+        self.rules_summary.setText(f"{enabled} / {len(OPTION_DEFS)} 个内置规则开启")
+        if rules:
+            kinds = {"prefix": 0, "suffix": 0, "replace": 0}
+            for rule in rules:
+                kinds[rule.kind] = kinds.get(rule.kind, 0) + 1
+            bits = [
+                f"前缀 {kinds.get('prefix', 0)}",
+                f"后缀 {kinds.get('suffix', 0)}",
+                f"替换 {kinds.get('replace', 0)}",
+            ]
+            self.rules_detail.setText(f"{len(rules)} 条自定义规则 · " + " / ".join(bits))
         else:
-            for item in cache[:4]:
-                actors = " / ".join(item.get("actors") or []) or "—"
-                self.recent_meta.addWidget(
-                    self._mini_row(str(item.get("code", "")), str(item.get("title") or "（无标题）"), f"{actors}{' · ' + str(item['release']) if item.get('release') else ''}", (str((item.get("sites") or ["缓存"])[0]), "muted"))
-                )
+            self.rules_detail.setText("还没有自定义规则；可在规则页添加前缀、后缀或替换规则。")
+
         # Workflow nodes
-        self.nodes[0].set_content("尚未选择" if not folder else (os.path.basename(folder.rstrip("\\/")) or folder), "尚未选择" if not folder else (f"{counts['total']} 项已扫描" if counts else "等待预览"))
-        self.nodes[1].set_content("统一格式 · 检测冲突", "选择文件夹后生成预览" if not counts else f"可重命名 {counts['ok']} 项 · 需处理 {counts['conflict'] + counts['invalid']} 项")
-        status = self.main.mdcx_status
-        if status is None:
-            self.engine_dot.setText("●")
-            set_prop(self.engine_dot, dot="muted")
-            self.engine_status_text.setText("正在检测 MDCx 引擎…")
-            self.engine_path.setText("")
-            self.engine_note.setText("在设置中填写 MDCx 目录即可按番号刮削元数据。")
-            self.nodes[2].set_content("标题 · 演员 · 发行", "正在检测 MDCx")
-        elif status.get("available"):
-            self.engine_dot.setText("●")
-            set_prop(self.engine_dot, dot="ok")
-            self.engine_status_text.setText("引擎已就绪")
-            self.engine_path.setText(status.get("home", ""))
-            self.engine_note.setText(f"Python {status.get('python_version', '')} · 站点 {' · '.join(status.get('sites') or []) or '—'}")
-            self.nodes[2].set_content("标题 · 演员 · 发行", f"已就绪 · 缓存 {self.main.store.metadata_count()} 条")
+        self.nodes[0].set_content(
+            "尚未选择" if not folder else (os.path.basename(folder.rstrip("\\/")) or folder),
+            "尚未选择" if not folder else (f"{counts['total']} 项已扫描" if counts else "等待预览"),
+        )
+        self.nodes[1].set_content(
+            "统一格式 · 保留附属信息",
+            "选择文件夹后生成预览" if not counts else f"可重命名 {counts['ok']} 项 · 需处理 {counts['conflict'] + counts['invalid']} 项",
+        )
+        if counts:
+            issue_count = counts["conflict"] + counts["invalid"]
+            self.nodes[2].set_content("重复 · 已存在 · 非法字符", f"{issue_count} 项需处理" if issue_count else "冲突检查通过")
         else:
-            self.engine_dot.setText("●")
-            set_prop(self.engine_dot, dot="muted")
-            self.engine_status_text.setText("尚未接入 MDCx")
-            self.engine_path.setText("")
-            self.engine_note.setText(status.get("error") or "在设置中填写 MDCx 目录后即可按番号刮削元数据。")
-            self.nodes[2].set_content("标题 · 演员 · 发行", "尚未配置引擎")
+            self.nodes[2].set_content("重复 · 已存在 · 非法字符", "应用前自动检查")
         latest_batch = history[0] if history else None
-        self.nodes[3].set_content("本地缓存 · 随时撤销", f"最近批次 #{latest_batch.id} · {_fmt_time(latest_batch.created_at)}" if latest_batch else "暂无整理记录")
+        self.nodes[3].set_content(
+            "只改名称 · 整批可撤销",
+            f"最近批次 #{latest_batch.id} · {_fmt_time(latest_batch.created_at)}" if latest_batch else "暂无整理记录",
+        )
         self.folder_path._refresh()
-        self.engine_path._refresh()
 
 
 class RenamePage(PageBase):
@@ -549,6 +498,12 @@ class RenamePage(PageBase):
         self.search_edit.setFixedWidth(220)
         controls.addWidget(self.search_edit)
         controls.addStretch(1)
+        self.btn_select_all = button("全选可重命名", None, self.select_all_visible, small=True)
+        self.btn_clear_selection = button("取消选择", None, self.clear_selection, small=True)
+        self.btn_reset_overrides = button("重置手动修改", None, self.reset_overrides, small=True)
+        controls.addWidget(self.btn_select_all)
+        controls.addWidget(self.btn_clear_selection)
+        controls.addWidget(self.btn_reset_overrides)
         self.btn_rules = button("规则与试算", None, lambda: main.show_page("rules"), small=True)
         controls.addWidget(self.btn_rules)
         self.root.addLayout(controls)
@@ -616,6 +571,9 @@ class RenamePage(PageBase):
         self.search_edit.textChanged.connect(self.render_table)
         self.sync_options_from_store()
         self.btn_apply.setEnabled(False)
+        self.btn_select_all.setEnabled(False)
+        self.btn_clear_selection.setEnabled(False)
+        self.btn_reset_overrides.setEnabled(False)
 
     # -- store/options helpers ------------------------------------------------
     def sync_options_from_store(self) -> None:
@@ -815,11 +773,32 @@ class RenamePage(PageBase):
             return []
         return [row.id for row in self.plan.rows if row.status == "ok" and row.id not in self.excluded]
 
+    def select_all_visible(self) -> None:
+        for row in self._visible_rows():
+            if row.status == "ok":
+                self.excluded.discard(row.id)
+        self.render_table()
+
+    def clear_selection(self) -> None:
+        for row in self._visible_rows():
+            if row.status == "ok":
+                self.excluded.add(row.id)
+        self.render_table()
+
+    def reset_overrides(self) -> None:
+        if not self.overrides:
+            return
+        self.overrides = {}
+        self.refresh_preview()
+        self.main.toast("已清除手动修改，恢复推荐名称")
+
     def _update_stats(self) -> None:
         if not self.plan:
             self.footer_info.setText("尚未选择文件夹" if not self.main.folder else "没有可整理的项目")
             self.btn_apply.setEnabled(False)
             self.btn_apply.setText("应用重命名")
+            for btn in (self.btn_select_all, self.btn_clear_selection, self.btn_reset_overrides):
+                btn.setEnabled(False)
             for box in (self.stat_total, self.stat_ok, self.stat_issues, self.stat_same):
                 box.set_value("—")
             return
@@ -833,6 +812,11 @@ class RenamePage(PageBase):
         self.footer_info.setText(f"{included} 项已选择" + (f" · {issues} 项需处理后才能重命名" if issues else " · 冲突已全部排除"))
         self.btn_apply.setEnabled(included > 0)
         self.btn_apply.setText(f"应用重命名（{included}）" if included else "应用重命名")
+        visible_ok = [row.id for row in self._visible_rows() if row.status == "ok"]
+        self.btn_select_all.setEnabled(any(row_id in self.excluded for row_id in visible_ok))
+        self.btn_clear_selection.setEnabled(any(row_id not in self.excluded for row_id in visible_ok))
+        self.btn_reset_overrides.setEnabled(bool(self.overrides))
+        self.btn_reset_overrides.setText(f"重置手动修改（{len(self.overrides)}）" if self.overrides else "重置手动修改")
 
     # -- actions --------------------------------------------------------------
     def open_folder(self) -> None:
@@ -925,320 +909,6 @@ class RenamePage(PageBase):
             self.refresh_preview()
         elif self.plan is not None:
             self.render_table()
-
-
-class ScrapePage(PageBase):
-    def __init__(self, main: "MainWindow"):
-        super().__init__(main)
-        self.status: Optional[Dict[str, Any]] = None
-        self.job_id: Optional[str] = None
-        self.cache_items: List[Dict[str, Any]] = []
-        self.timer = QTimer(self)
-        self.timer.setInterval(700)
-        self.timer.timeout.connect(self._poll_job)
-        self.heading("刮削", "通过 MDCx 引擎按番号获取标题、演员与发行元数据；结果缓存在本地，离线也可以查看。", [button("引擎设置", None, lambda: main.show_page("settings"))])
-
-        self.engine_card = Card()
-        eng_top = QHBoxLayout()
-        eng_top.setSpacing(10)
-        self.engine_dot = label("●", "h2", dot="muted")
-        self.engine_title = label("正在检测 MDCx 引擎…", "h2")
-        eng_top.addWidget(self.engine_dot)
-        eng_top.addWidget(self.engine_title)
-        eng_top.addSpacing(8)
-        self.engine_path = ElidedLabel("")
-        self.engine_path.setProperty("mono", True)
-        self.engine_path.setProperty("role", "dim")
-        eng_top.addWidget(self.engine_path, 1)
-        self.btn_detect = button("重新检测", None, self.refresh_status, small=True)
-        self.btn_launch = button("启动 MDCx 桌面版", None, self.launch_mdcx, small=True)
-        eng_top.addWidget(self.btn_detect)
-        eng_top.addWidget(self.btn_launch)
-        self.engine_card.body.addLayout(eng_top)
-        self.engine_note = _wrap_label("", "sub")
-        self.engine_card.body.addWidget(self.engine_note)
-        self.engine_details = _wrap_label("", "caption")
-        self.engine_details.setVisible(False)
-        self.engine_card.body.addWidget(self.engine_details)
-        self.root.addWidget(self.engine_card)
-
-        form_card = Card("番号列表", "交给 MDCx 的抓取器逐个查询；每行一个或用逗号分隔，一次最多 30 个。")
-        self.codes_edit = QPlainTextEdit()
-        self.codes_edit.setPlaceholderText("SSIS-123\nABP-001")
-        self.codes_edit.setFixedHeight(86)
-        font = QFont("Consolas")
-        font.setPointSize(9)
-        self.codes_edit.setFont(font)
-        form_card.body.addWidget(self.codes_edit)
-        foot = QHBoxLayout()
-        self.plan_hint = label("", "caption")
-        foot.addWidget(self.plan_hint, 1)
-        self.btn_fill = button("从当前预览填入", None, self.fill_from_plan, small=True)
-        self.btn_start = button("开始刮削", "primary", self.start_scrape, small=True)
-        foot.addWidget(self.btn_fill)
-        foot.addWidget(self.btn_start)
-        form_card.body.addLayout(foot)
-        self.root.addWidget(form_card)
-
-        self.job_card = Card()
-        self.job_card.setVisible(False)
-        job_top = QHBoxLayout()
-        self.job_title = label("刮削任务", "h2")
-        self.job_chip = label("", chip="info")
-        self.job_id_label = label("", "caption")
-        job_top.addWidget(self.job_title)
-        job_top.addWidget(self.job_id_label)
-        job_top.addStretch(1)
-        job_top.addWidget(self.job_chip)
-        self.btn_cancel = button("取消", None, self.cancel_job, small=True)
-        job_top.addWidget(self.btn_cancel)
-        self.job_card.body.addLayout(job_top)
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        self.progress.setTextVisible(False)
-        self.job_card.body.addWidget(self.progress)
-        self.job_meta = label("", "sub")
-        self.job_card.body.addWidget(self.job_meta)
-        self.job_list = QListWidget()
-        self.job_list.setMaximumHeight(150)
-        self.job_card.body.addWidget(self.job_list)
-        self.root.addWidget(self.job_card)
-
-        self.meta_card = Card("本地元数据库", right=button("刷新", None, self.load_metadata, small=True))
-        self.meta_count = label("已缓存 0 个番号", "sub")
-        self.meta_card.body.addWidget(self.meta_count)
-        self.meta_table = QTableWidget(0, 5)
-        self.meta_table.setHorizontalHeaderLabels(["番号", "标题", "演员", "发行", "来源"])
-        self.meta_table.verticalHeader().setVisible(False)
-        self.meta_table.setShowGrid(False)
-        self.meta_table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.meta_table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.meta_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        header = self.meta_table.horizontalHeader()
-        header.setHighlightSections(False)
-        for col, width in ((0, 110), (3, 96), (4, 130)):
-            header.setSectionResizeMode(col, QHeaderView.Fixed)
-            self.meta_table.setColumnWidth(col, width)
-        header.setSectionResizeMode(1, QHeaderView.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.Stretch)
-        self.meta_table.verticalHeader().setDefaultSectionSize(32)
-        self.meta_table.itemSelectionChanged.connect(self._show_detail)
-        self.meta_card.body.addWidget(self.meta_table, 1)
-        self.meta_detail = _wrap_label("选择一条记录查看标题、简介与标签。", "sub")
-        self.meta_detail.setMinimumHeight(44)
-        self.meta_card.body.addWidget(self.meta_detail)
-        self.root.addWidget(self.meta_card, 1)
-
-        self.codes_edit.textChanged.connect(self._update_plan_hint)
-
-    def _plan_codes(self) -> List[str]:
-        plan = self.main.plan
-        if not plan:
-            return []
-        codes: List[str] = []
-        for row in plan.rows:
-            if row.code and row.code not in codes:
-                codes.append(row.code)
-        return codes
-
-    def _update_plan_hint(self) -> None:
-        codes = self._plan_codes()
-        self.plan_hint.setText(f"当前预览中识别到 {len(codes)} 个番号" if codes else "还没有整理预览时可以手动输入番号")
-        self.btn_fill.setEnabled(bool(codes))
-
-    def fill_from_plan(self) -> None:
-        codes = self._plan_codes()
-        if not codes:
-            QMessageBox.information(self, "提示", "当前预览中没有识别到番号。")
-            return
-        self.codes_edit.setPlainText("\n".join(codes))
-        self.main.toast(f"已填入 {len(codes)} 个番号")
-
-    def on_show(self) -> None:
-        self.load_metadata()
-        self._update_plan_hint()
-        if self.main.mdcx_status is not None:
-            self.apply_status(self.main.mdcx_status)
-        elif self.status is None:
-            self.refresh_status()
-
-    def apply_status(self, status: Optional[Dict[str, Any]]) -> None:
-        self.status = status
-        if not status:
-            set_prop(self.engine_dot, dot="muted")
-            self.engine_title.setText("正在检测 MDCx 引擎…")
-            self.engine_path.setText("")
-            self.engine_note.setText("在设置中填写 MDCx 目录后即可按番号刮削元数据。")
-            self.engine_details.setVisible(False)
-            self.btn_launch.setEnabled(False)
-            self.btn_start.setEnabled(False)
-            return
-        if status.get("available"):
-            set_prop(self.engine_dot, dot="ok")
-            self.engine_title.setText("MDCx 引擎已就绪")
-            self.engine_path.setText(status.get("home", ""))
-            self.engine_note.setText(f"Python {status.get('python_version', '')} · 站点 {' · '.join(status.get('sites') or []) or '—'}")
-            issues = status.get("issues") or []
-            if issues:
-                self.engine_details.setText("  ".join(issues[:2]))
-                self.engine_details.setVisible(True)
-            else:
-                self.engine_details.setVisible(False)
-            self.btn_launch.setEnabled(True)
-            self.btn_start.setEnabled(True)
-        else:
-            set_prop(self.engine_dot, dot="muted")
-            self.engine_title.setText("MDCx 引擎还没有接入")
-            self.engine_path.setText("")
-            self.engine_note.setText(status.get("error") or "需要单独安装 MDCx 并配置其目录与 Python。")
-            lines = list(status.get("issues") or [])[:3] + list(status.get("hints") or [])[:4]
-            self.engine_details.setText("\n".join("· " + line for line in lines))
-            self.engine_details.setVisible(bool(lines))
-            self.btn_launch.setEnabled(False)
-            self.btn_start.setEnabled(False)
-        self.engine_path._refresh()
-
-    def refresh_status(self) -> None:
-        self.btn_detect.setEnabled(False)
-        self.engine_title.setText("正在检测 MDCx 引擎…")
-        self.main.refresh_mdcx_async(force=True, callback=lambda status: (self.apply_status(status), self._restore_detect()))
-
-    def _restore_detect(self) -> None:
-        self.btn_detect.setEnabled(True)
-
-    def launch_mdcx(self) -> None:
-        self.btn_launch.setEnabled(False)
-        self.main.run_background(
-            self.main.scrape.launch_gui,
-            on_ok=lambda result: (self.btn_launch.setEnabled(True), QMessageBox.information(self, "MDCx", f"已启动 MDCx 桌面版（PID {result.get('pid')}）。")),
-            on_error=lambda message: (self.btn_launch.setEnabled(True), QMessageBox.warning(self, "无法启动 MDCx", message)),
-        )
-
-    def start_scrape(self) -> None:
-        text = self.codes_edit.toPlainText()
-        codes = [part for part in re.split(r"[\s,，、;；]+", text) if part]
-        if not codes:
-            QMessageBox.information(self, "提示", "请输入至少一个番号，例如 SSIS-123。")
-            return
-        if not self.status or not self.status.get("available"):
-            QMessageBox.warning(self, "MDCx 不可用", "请先在设置中配置 MDCx 引擎并确认已就绪。")
-            return
-        self.btn_start.setEnabled(False)
-        self.btn_start.setText("正在启动…")
-        self.main.run_background(
-            lambda: self.main.scrape.start(codes),
-            on_ok=self._on_job_started,
-            on_error=self._on_job_error,
-        )
-
-    def _on_job_error(self, message: str) -> None:
-        self.btn_start.setEnabled(True)
-        self.btn_start.setText("开始刮削")
-        QMessageBox.warning(self, "无法开始刮削", message)
-
-    def _on_job_started(self, job: Dict[str, Any]) -> None:
-        self.btn_start.setEnabled(True)
-        self.btn_start.setText("开始刮削")
-        self.job_id = job.get("id")
-        self.job_card.setVisible(True)
-        self._render_job(job)
-        self.timer.start()
-
-    def cancel_job(self) -> None:
-        if self.job_id:
-            job = self.main.scrape.cancel(self.job_id)
-            if job:
-                self._render_job(job)
-
-    def _poll_job(self) -> None:
-        if not self.job_id:
-            self.timer.stop()
-            return
-        job = self.main.scrape.get(self.job_id)
-        if job is None:
-            self.timer.stop()
-            return
-        self._render_job(job)
-        if job["status"] not in ("queued", "running"):
-            self.timer.stop()
-            self.load_metadata()
-            self.main.on_data_changed()
-            if job["status"] == "done":
-                self.main.toast(f"刮削完成：{job['succeeded']} 个番号已缓存")
-            elif job["status"] == "partial":
-                self.main.toast(f"部分完成：成功 {job['succeeded']}，失败 {job['failed']}")
-            elif job["status"] == "failed":
-                self.main.toast("刮削失败，请检查站点或网络")
-
-    def _render_job(self, job: Dict[str, Any]) -> None:
-        total = max(1, int(job.get("total") or 1))
-        completed = int(job.get("completed") or 0)
-        self.progress.setRange(0, total)
-        self.progress.setValue(completed)
-        self.job_id_label.setText(f"#{job.get('id', '')}")
-        self.job_chip.setText(JOB_STATUS_TEXT.get(job.get("status", ""), str(job.get("status"))))
-        set_prop(self.job_chip, chip=_current_status_chip(str(job.get("status"))))
-        self.job_meta.setText(f"{completed} / {job.get('total')} 已完成 · 成功 {job.get('succeeded', 0)} · 失败 {job.get('failed', 0)}")
-        self.job_list.clear()
-        for item in job.get("items", []):
-            meta = item.get("metadata") or {}
-            status_text = ITEM_STATUS_TEXT.get(item.get("status", ""), str(item.get("status")))
-            detail = item.get("error") or meta.get("title") or ""
-            self.job_list.addItem(f"[{status_text}] {item.get('code', '')}  {detail}")
-        running = job.get("status") in ("queued", "running")
-        self.btn_cancel.setEnabled(running)
-
-    def load_metadata(self) -> None:
-        items = self.main.store.list_metadata(limit=200)
-        self.cache_items = items
-        self.meta_count.setText(f"已缓存 {self.main.store.metadata_count()} 个番号 · 最近更新在前")
-        self.meta_table.setRowCount(len(items))
-        for index, item in enumerate(items):
-            values = [
-                str(item.get("code", "")),
-                str(item.get("title") or "（无标题）"),
-                " / ".join(item.get("actors") or []) or "—",
-                str(item.get("release") or "—"),
-                " / ".join(item.get("sites") or []) or str(item.get("source") or ""),
-            ]
-            for column, value in enumerate(values):
-                cell = QTableWidgetItem(value)
-                cell.setToolTip(value)
-                if column == 0:
-                    cell.setFont(QFont("Consolas"))
-                self.meta_table.setItem(index, column, cell)
-        if not items:
-            self.meta_detail.setText("本地还没有缓存的元数据。刮削成功后，结果会自动保存在这里。")
-        else:
-            self.meta_detail.setText("选择一条记录查看标题、简介与标签。")
-
-    def _show_detail(self) -> None:
-        rows = self.meta_table.selectionModel().selectedRows()
-        if not rows:
-            return
-        index = rows[0].row()
-        if index < 0 or index >= len(self.cache_items):
-            return
-        item = self.cache_items[index]
-        parts = [str(item.get("title") or "（无标题）")]
-        meta_bits = []
-        if item.get("original_title"):
-            meta_bits.append("原标题：" + str(item["original_title"]))
-        if item.get("runtime"):
-            meta_bits.append(str(item["runtime"]) + " 分钟")
-        if item.get("score"):
-            meta_bits.append("评分 " + str(item["score"]))
-        if item.get("studio"):
-            meta_bits.append(str(item["studio"]))
-        if item.get("tags"):
-            meta_bits.append("标签：" + " / ".join(str(tag) for tag in item["tags"]))
-        if meta_bits:
-            parts.append(" · ".join(meta_bits))
-        if item.get("outline"):
-            parts.append(str(item["outline"]))
-        parts.append("缓存于 " + _fmt_time(item.get("cached_at") or item.get("fetched_at")))
-        self.meta_detail.setText("\n".join(parts))
 
 
 class HistoryPage(PageBase):
@@ -1527,56 +1197,7 @@ class RulesPage(PageBase):
 class SettingsPage(PageBase):
     def __init__(self, main: "MainWindow"):
         super().__init__(main)
-        self.heading("设置", "外观、MDCx 引擎、本地数据与旧版本迁移。")
-        self._populating = False
-
-        self.mdcx_card = Card("MDCx 集成", "可选的外部元数据引擎（GPLv3 独立项目，通过它自己的命令行调用，不分发其代码）。")
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(6)
-        self.mdcx_home = QLineEdit()
-        self.mdcx_home.setPlaceholderText("例如：D:\\tools\\mdcx-new（须包含 mdcx\\cmd\\crawl.py，不是 exe 目录）")
-        self.mdcx_python = QLineEdit()
-        self.mdcx_python.setPlaceholderText("可留空自动探测 MDCx 目录下的 .venv；例如：D:\\tools\\mdcx\\.venv\\Scripts\\python.exe")
-        self.mdcx_sites = QLineEdit()
-        self.mdcx_sites.setPlaceholderText("airav_cc, javbus")
-        self.mdcx_proxy = QLineEdit()
-        self.mdcx_proxy.setPlaceholderText("可选，例如 http://127.0.0.1:7890")
-        self.mdcx_timeout = QSpinBox()
-        self.mdcx_timeout.setRange(5, 120)
-        self.mdcx_timeout.setValue(20)
-        self.mdcx_retries = QSpinBox()
-        self.mdcx_retries.setRange(0, 3)
-        self.mdcx_retries.setValue(1)
-        fields = [
-            ("MDCx 源码目录", self.mdcx_home, 0, 0, 3),
-            ("Python 解释器（可留空自动探测）", self.mdcx_python, 0, 3, 3),
-            ("抓取站点（逗号分隔）", self.mdcx_sites, 1, 0, 2),
-            ("代理（可选）", self.mdcx_proxy, 1, 2, 2),
-            ("单站超时（秒）", self.mdcx_timeout, 1, 4, 1),
-            ("重试次数", self.mdcx_retries, 1, 5, 1),
-        ]
-        for text, widget, row_index, column, span in fields:
-            container = QVBoxLayout()
-            container.setSpacing(3)
-            container.addWidget(label(text, "caption"))
-            container.addWidget(widget)
-            grid.addLayout(container, row_index, column, 1, span)
-        for column in range(6):
-            grid.setColumnStretch(column, 1)
-        self.mdcx_card.body.addLayout(grid)
-        mdcx_actions = QHBoxLayout()
-        mdcx_actions.setSpacing(8)
-        mdcx_actions.addWidget(button("保存并检测", "primary", self.save_mdcx, small=True))
-        self.btn_detect = button("重新检测", None, self.detect_mdcx, small=True)
-        mdcx_actions.addWidget(self.btn_detect)
-        self.btn_launch = button("启动 MDCx 桌面版", None, self.launch_mdcx, small=True)
-        mdcx_actions.addWidget(self.btn_launch)
-        mdcx_actions.addStretch(1)
-        self.mdcx_card.body.addLayout(mdcx_actions)
-        self.mdcx_status_label = _wrap_label("", "sub")
-        self.mdcx_card.body.addWidget(self.mdcx_status_label)
-        self.root.addWidget(self.mdcx_card)
+        self.heading("设置", "外观、本地数据与旧版本迁移。")
 
         lower = QHBoxLayout()
         lower.setSpacing(14)
@@ -1601,7 +1222,7 @@ class SettingsPage(PageBase):
         theme_card.body.addLayout(theme_row)
         left_col.addWidget(theme_card)
 
-        data_card = Card("数据与存储", "设置、自定义规则、历史与元数据缓存全部保存在本机 SQLite 数据库中。")
+        data_card = Card("数据与存储", "设置、自定义规则与历史全部保存在本机 SQLite 数据库中。")
         self.data_dir_label = ElidedLabel(str(self.main.store.db_path.parent))
         self.data_dir_label.setProperty("mono", True)
         self.data_dir_label.setProperty("role", "dim")
@@ -1615,7 +1236,7 @@ class SettingsPage(PageBase):
             data_card.body.addLayout(row)
         data_actions = QHBoxLayout()
         data_actions.addWidget(button("打开数据目录", None, self.open_data_dir, small=True))
-        data_actions.addWidget(label("不联网、不上传、不收集遥测（仅刮削会访问所配置的站点）", "caption"))
+        data_actions.addWidget(label("不联网、不上传、不收集遥测", "caption"))
         data_actions.addStretch(1)
         data_card.body.addLayout(data_actions)
         left_col.addWidget(data_card)
@@ -1631,10 +1252,6 @@ class SettingsPage(PageBase):
         left_col.addWidget(migrate_card)
         left_col.addStretch(1)
 
-        self.status_label = _wrap_label("", "sub")
-        self.status_label.setVisible(False)
-        right_col.addWidget(self.status_label)
-
         about_card = Card("关于", "")
         about_row = QHBoxLayout()
         icon_label = QLabel()
@@ -1644,14 +1261,13 @@ class SettingsPage(PageBase):
         about_row.addWidget(icon_label)
         about_text = QVBoxLayout()
         about_text.setSpacing(1)
-        about_text.addWidget(label("JAV Code Purifier × MDCx", "h2"))
-        about_text.addWidget(label(f"v{__version__} · 本项目 MIT · MDCx 为独立 GPLv3 项目", "caption"))
+        about_text.addWidget(label("JAV Code Purifier", "h2"))
+        about_text.addWidget(label(f"v{__version__} · 本项目 MIT", "caption"))
         about_row.addLayout(about_text, 1)
         about_card.body.addLayout(about_row)
-        about_card.body.addWidget(_wrap_label("整理、历史、规则与缓存全部在本机完成；只有你主动发起刮削时，MDCx 才会访问所配置的站点。原版图标取自旧版 FileRenamer.exe 的嵌入资源。", "sub"))
+        about_card.body.addWidget(_wrap_label("整理、历史与规则全部在本机完成；只读扫描，不支持删除文件，也不会联网。原版图标取自旧版 FileRenamer.exe 的嵌入资源。", "sub"))
         links_row = QHBoxLayout()
         links_row.addWidget(button("本项目仓库", None, lambda: QDesktopServices.openUrl(QUrl("https://github.com/naomi032/JAV-code-Purifier")), small=True))
-        links_row.addWidget(button("MDCx 上游", None, lambda: QDesktopServices.openUrl(QUrl("https://github.com/longyudev/mdcx-new")), small=True))
         links_row.addStretch(1)
         about_card.body.addLayout(links_row)
         right_col.addWidget(about_card)
@@ -1664,62 +1280,8 @@ class SettingsPage(PageBase):
         self.populate()
 
     def populate(self) -> None:
-        self._populating = True
-        config = MdcxConfig.from_dict(self.main.store.get_setting("mdcx", {}))
-        self.mdcx_home.setText(config.home)
-        self.mdcx_python.setText(config.python)
-        self.mdcx_sites.setText(", ".join(config.sites))
-        self.mdcx_proxy.setText(config.proxy)
-        self.mdcx_timeout.setValue(int(config.timeout))
-        self.mdcx_retries.setValue(int(config.retries))
         for mode, btn in self.theme_buttons.items():
             btn.setChecked(mode == self.main.theme_mode)
-        status = self.main.mdcx_status
-        if status:
-            self.apply_status(status)
-        else:
-            self.mdcx_status_label.setText("正在检测 MDCx 引擎…")
-        self._populating = False
-
-    def apply_status(self, status: Optional[Dict[str, Any]]) -> None:
-        if not status:
-            return
-        if status.get("available"):
-            self.mdcx_status_label.setText(f"● 已找到可用的 MDCx：{status.get('home', '')}\nPython {status.get('python_version', '')} · {status.get('python', '')}")
-            self.btn_launch.setEnabled(True)
-        else:
-            lines = [status.get("error", "MDCx 不可用")]
-            lines += list(status.get("issues") or [])[:3]
-            lines += list(status.get("hints") or [])[:4]
-            self.mdcx_status_label.setText("\n".join("· " + line for line in lines))
-            self.btn_launch.setEnabled(False)
-
-    def save_mdcx(self) -> None:
-        config = MdcxConfig.from_dict(
-            {
-                "home": self.mdcx_home.text(),
-                "python": self.mdcx_python.text(),
-                "sites": self.mdcx_sites.text(),
-                "proxy": self.mdcx_proxy.text(),
-                "timeout": self.mdcx_timeout.value(),
-                "retries": self.mdcx_retries.value(),
-            }
-        )
-        self.main.store.set_setting("mdcx", config.to_dict())
-        self.main.scrape.reset_bridge()
-        self.mdcx_status_label.setText("正在检测 MDCx 引擎…")
-        self.main.refresh_mdcx_async(force=True, callback=lambda status: (self.apply_status(status), self.main.scrape_page.apply_status(status)))
-
-    def detect_mdcx(self) -> None:
-        self.mdcx_status_label.setText("正在检测 MDCx 引擎…")
-        self.main.refresh_mdcx_async(force=True, callback=lambda status: (self.apply_status(status), self.main.scrape_page.apply_status(status)))
-
-    def launch_mdcx(self) -> None:
-        self.main.run_background(
-            self.main.scrape.launch_gui,
-            on_ok=lambda result: QMessageBox.information(self, "MDCx", f"已启动 MDCx 桌面版（PID {result.get('pid')}）。"),
-            on_error=lambda message: QMessageBox.warning(self, "无法启动 MDCx", message),
-        )
 
     def set_theme(self, mode: str) -> None:
         self.main.set_theme(mode)
@@ -1777,18 +1339,13 @@ class MainWindow(QMainWindow):
     def __init__(self, store: Optional[Store] = None):
         super().__init__()
         self.store = store or Store(default_db_path())
-        self.scrape = ScrapeService(self.store)
         self.folder = self.store.get_setting("last_folder", "") or ""
         self.scope = self.store.get_setting("scope", "files") or "files"
         self.recursive = bool(self.store.get_setting("recursive", False))
         self.plan = None
-        self.mdcx_status: Optional[Dict[str, Any]] = None
-        self._workers: List[Worker] = []
-        self._mdcx_refreshing = False
-        self._mdcx_callback: Optional[Callable[[Dict[str, Any]], None]] = None
         self.theme_mode = "light" if self.store.get_setting("gui_theme", "dark") == "light" else "dark"
 
-        self.setWindowTitle("Code Purifier × MDCx")
+        self.setWindowTitle("JAV Code Purifier")
         self.setMinimumSize(1024, 680)
         self.resize(1280, 840)
         if ICON_PATH.is_file():
@@ -1817,9 +1374,7 @@ class MainWindow(QMainWindow):
         if ICON_PNG.is_file():
             brand_icon.setPixmap(QIcon(str(ICON_PNG)).pixmap(QSize(27, 27)))
         top.addWidget(brand_icon)
-        top.addWidget(label("Code Purifier", "brand"))
-        top.addWidget(label("×", "caption"))
-        top.addWidget(label("MDCx", "brandsub"))
+        top.addWidget(label("JAV Code Purifier", "brand"))
         top.addSpacing(22)
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
@@ -1834,10 +1389,10 @@ class MainWindow(QMainWindow):
             self.nav_group.addButton(nav_btn)
             top.addWidget(nav_btn)
         top.addStretch(1)
-        self.engine_pill = label("● MDCx 检测中", chip="muted")
-        self.engine_pill.setAlignment(Qt.AlignCenter)
-        self.engine_pill.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        top.addWidget(self.engine_pill, 0, Qt.AlignVCenter)
+        self.local_pill = label("● 本地模式", chip="ok")
+        self.local_pill.setAlignment(Qt.AlignCenter)
+        self.local_pill.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        top.addWidget(self.local_pill, 0, Qt.AlignVCenter)
         top.addSpacing(4)
         theme_btn = button("主题", None, self.cycle_theme)
         theme_btn.setFixedWidth(46)
@@ -1856,14 +1411,12 @@ class MainWindow(QMainWindow):
 
         self.overview = OverviewPage(self)
         self.rename_page = RenamePage(self)
-        self.scrape_page = ScrapePage(self)
         self.history_page = HistoryPage(self)
         self.rules_page = RulesPage(self)
         self.settings_page = SettingsPage(self)
         self.page_instances = {
             "overview": self.overview,
             "workbench": self.rename_page,
-            "scrape": self.scrape_page,
             "history": self.history_page,
             "rules": self.rules_page,
             "settings": self.settings_page,
@@ -1886,82 +1439,11 @@ class MainWindow(QMainWindow):
         status_layout.setContentsMargins(16, 0, 16, 0)
         status_layout.setSpacing(8)
         self.status_left = label("● 本地模式运行中 · 仅监听本机 · 数据仅存本机", "caption")
-        self.status_right = label(f"MDCx 未接入 · v{__version__}", "caption")
+        self.status_right = label(f"JAV Code Purifier · v{__version__}", "caption")
         status_layout.addWidget(self.status_left)
         status_layout.addStretch(1)
         status_layout.addWidget(self.status_right)
         outer.addWidget(statusbar)
-
-    # -- background work ------------------------------------------------------
-    def run_background(self, fn: Callable[[], Any], on_ok: Callable[[Any], None], on_error: Optional[Callable[[str], None]] = None) -> None:
-        worker = Worker(fn, self)
-        self._workers.append(worker)
-        _LIVE_WORKERS.add(worker)
-
-        def cleanup() -> None:
-            if worker in self._workers:
-                self._workers.remove(worker)
-            _LIVE_WORKERS.discard(worker)
-
-        worker.succeeded.connect(lambda result: (on_ok(result) if on_ok else None, cleanup()))
-        worker.failed.connect(lambda message: ((on_error or (lambda m: self.toast(m, "bad")))(message), cleanup()))
-        worker.finished.connect(cleanup)
-        worker.start()
-
-    def refresh_mdcx_async(self, force: bool = False, callback: Optional[Callable[[Dict[str, Any]], None]] = None) -> None:
-        self._mdcx_callback = callback
-        if self._mdcx_refreshing:
-            return
-        self._mdcx_refreshing = True
-        if self.mdcx_status is not None:
-            self.engine_pill.setText("● MDCx 检测中")
-            set_prop(self.engine_pill, chip="muted")
-        self.run_background(
-            lambda: self.scrape.status(force=force),
-            on_ok=self._on_mdcx_status,
-            on_error=self._on_mdcx_error,
-        )
-
-    def _on_mdcx_status(self, status: Dict[str, Any]) -> None:
-        self._mdcx_refreshing = False
-        self.mdcx_status = status
-        self.overview.refresh()
-        if hasattr(self, "scrape_page"):
-            self.scrape_page.apply_status(status)
-        if hasattr(self, "settings_page"):
-            self.settings_page.apply_status(status)
-        self._update_engine_pill(status)
-        callback = self._mdcx_callback
-        self._mdcx_callback = None
-        if callback:
-            callback(status)
-
-    def _on_mdcx_error(self, message: str) -> None:
-        self._mdcx_refreshing = False
-        status = {"available": False, "error": message, "issues": [], "hints": [], "sites": []}
-        self.mdcx_status = status
-        self.overview.refresh()
-        self.scrape_page.apply_status(status)
-        self.settings_page.apply_status(status)
-        self._update_engine_pill(status)
-        callback = self._mdcx_callback
-        self._mdcx_callback = None
-        if callback:
-            callback(status)
-
-    def _update_engine_pill(self, status: Optional[Dict[str, Any]]) -> None:
-        if status is None:
-            self.engine_pill.setText("● MDCx 检测中")
-            set_prop(self.engine_pill, chip="muted")
-            self.status_right.setText(f"MDCx 未接入 · v{__version__}")
-        elif status.get("available"):
-            self.engine_pill.setText("● MDCx 已就绪")
-            set_prop(self.engine_pill, chip="ok")
-            self.status_right.setText(f"MDCx 已接入 · v{__version__}")
-        else:
-            self.engine_pill.setText("● MDCx 未连接")
-            set_prop(self.engine_pill, chip="muted")
-            self.status_right.setText(f"MDCx 未接入 · v{__version__}")
 
     def toast(self, message: str, kind: str = "info") -> None:
         # NOTE: this window uses an in-window footer instead of QMainWindow.statusBar().
@@ -2002,7 +1484,6 @@ class MainWindow(QMainWindow):
             btn.setChecked(btn.text() == ("浅色" if self.theme_mode == "light" else "深色"))
         if self.plan is not None:
             self.rename_page.render_table()
-        self.scrape_page.load_metadata()
         self.overview.refresh()
         self.history_page.reload()
 
@@ -2012,7 +1493,6 @@ class MainWindow(QMainWindow):
 
     def _restore_startup(self) -> None:
         self.show_page("overview")
-        self._update_engine_pill(None)
         self.rename_page._updating = True
         self.rename_page.scope_combo.setCurrentIndex(1 if self.scope == "folders" else 0)
         self.rename_page.recursive_check.setChecked(bool(self.recursive))
@@ -2023,14 +1503,6 @@ class MainWindow(QMainWindow):
         else:
             self.rename_page._update_stats()
         self.overview.refresh()
-        QTimer.singleShot(150, lambda: self.refresh_mdcx_async(force=False))
-
-    def closeEvent(self, event) -> None:  # noqa: N802
-        self.scrape_page.timer.stop()
-        for worker in list(self._workers):
-            worker.requestInterruption()
-        super().closeEvent(event)
-
 
 def main(argv: Optional[List[str]] = None) -> int:
     if argv is None:
@@ -2042,12 +1514,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         pass
     window = MainWindow()
     window.show()
-    code = app.exec_()
-    # Let short-lived probes/launch workers finish before their QThread wrappers
-    # (children of the window) are destroyed during interpreter shutdown.
-    for worker in list(_LIVE_WORKERS):
-        worker.wait()
-    return code
+    return app.exec_()
 
 
 if __name__ == "__main__":

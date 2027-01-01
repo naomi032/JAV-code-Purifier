@@ -32,8 +32,6 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .. import APP_NAME, __version__
 from .. import migrate as migrate_module
-from ..integrations.mdcx import MdcxConfig, MdcxError, MdcxUnavailable
-from ..services.scrape import ScrapeService
 from ..core.models import Options, Scope, normalize_custom_rules
 from ..core.planner import build_plan
 from ..core.rules import rename_entry
@@ -62,11 +60,10 @@ class ApiError(Exception):
 
 
 class ServerState:
-    def __init__(self, store: Store, token: str, scrape: Optional[ScrapeService] = None):
+    def __init__(self, store: Store, token: str):
         self.store = store
         self.token = token
         self.static_dir = Path(__file__).resolve().parent / "static"
-        self.scrape = scrape or ScrapeService(store)
 
 
 class PurifierHTTPServer(ThreadingHTTPServer):
@@ -355,8 +352,6 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
                 return self._api_put_rules(body)
             if method == "PATCH" and path == "/api/settings":
                 return self._api_patch_settings(body)
-            if method == "PATCH" and path == "/api/mdcx/config":
-                return self._api_patch_mdcx_config(body)
             raise ApiError(404, "not_found", "接口不存在")
         raise ApiError(405, "method_not_allowed", "不支持的请求方法")
 
@@ -399,7 +394,6 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
                     "db_path": str(store.db_path),
                     "defaults": Options().to_dict(),
                     "settings": store.export_settings(),
-                    "mdcx_config": MdcxConfig.from_dict(store.get_setting("mdcx", {})).to_dict(),
                 }
             )
         if path == "/api/settings":
@@ -410,25 +404,6 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
             return self._send_json(_list_directories((query.get("path") or [""])[0]))
         if path == "/api/history":
             return self._send_json({"batches": self._history_payload()})
-        if path == "/api/mdcx/status":
-            refresh = (query.get("refresh") or ["0"])[0].lower() in {"1", "true", "yes"}
-            config = MdcxConfig.from_dict(store.get_setting("mdcx", {})).to_dict()
-            return self._send_json({"status": self.state.scrape.status(force=refresh), "config": config})
-        if path == "/api/metadata":
-            limit_raw = (query.get("limit") or ["200"])[0]
-            try:
-                limit = int(limit_raw)
-            except ValueError:
-                limit = 200
-            return self._send_json({"items": store.list_metadata(limit), "count": store.metadata_count()})
-        if path == "/api/scrape/jobs":
-            return self._send_json({"jobs": self.state.scrape.list_jobs()})
-        match = re.fullmatch(r"/api/scrape/jobs/([A-Za-z0-9_-]+)", path)
-        if match:
-            job = self.state.scrape.get(match.group(1))
-            if job is None:
-                raise ApiError(404, "not_found", "刮削任务不存在")
-            return self._send_json({"job": job})
         match = re.fullmatch(r"/api/history/(\d+)", path)
         if match:
             batch = store.get_batch(int(match.group(1)))
@@ -461,39 +436,6 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
         match = re.fullmatch(r"/api/history/(\d+)/undo", path)
         if match:
             return self._send_json(self._undo(int(match.group(1))))
-        if path == "/api/mdcx/launch":
-            try:
-                launched = self.state.scrape.launch_gui()
-            except MdcxError as error:
-                raise ApiError(409, "mdcx_unavailable", str(error))
-            return self._send_json({"result": launched})
-        if path == "/api/scrape":
-            codes = body.get("codes")
-            if not isinstance(codes, list) or not codes or any(not isinstance(item, str) for item in codes):
-                raise ApiError(400, "bad_request", "请输入要刮削的番号列表")
-            sites = body.get("sites")
-            if sites is not None:
-                if isinstance(sites, str):
-                    sites = [part for part in re.split(r"[\s,，、;；]+", sites) if part]
-                if not isinstance(sites, list):
-                    raise ApiError(400, "bad_request", "sites 必须是数组或逗号分隔的字符串")
-            try:
-                job = self.state.scrape.start(codes, sites)
-            except MdcxUnavailable as error:
-                status = self.state.scrape.status()
-                raise ApiError(409, "mdcx_unavailable", str(error), {"status": status})
-            except MdcxError as error:
-                status = self.state.scrape.status()
-                raise ApiError(409, "mdcx_error", str(error), {"status": status})
-            except ValueError as error:
-                raise ApiError(400, "bad_request", str(error))
-            return self._send_json({"job": job})
-        match = re.fullmatch(r"/api/scrape/jobs/([A-Za-z0-9_-]+)/cancel", path)
-        if match:
-            job = self.state.scrape.cancel(match.group(1))
-            if job is None:
-                raise ApiError(404, "not_found", "刮削任务不存在")
-            return self._send_json({"job": job})
         if path == "/api/open-folder":
             target = body.get("path")
             if not isinstance(target, str) or not target.strip():
@@ -646,19 +588,6 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
                 raise ApiError(400, "bad_request", "last_folder 必须是字符串")
             store.set_setting("last_folder", body["last_folder"][:4096])
         return self._send_json({"settings": store.export_settings(), "defaults": Options().to_dict()})
-
-    def _api_patch_mdcx_config(self, body: Dict[str, Any]) -> None:
-        store = self.state.store
-        current = MdcxConfig.from_dict(store.get_setting("mdcx", {})).to_dict()
-        for key in ("home", "python", "sites", "proxy", "timeout", "retries"):
-            if key in body:
-                current[key] = body[key]
-        config = MdcxConfig.from_dict(current)
-        store.set_setting("mdcx", config.to_dict())
-        self.state.scrape.reset_bridge()
-        status = self.state.scrape.status(force=True)
-        return self._send_json({"config": config.to_dict(), "status": status})
-
 
 def run_server(store: Store, host: str = "127.0.0.1", port: int = 0, open_browser: bool = True) -> int:
     """Run the local server until interrupted. Returns a process exit code."""

@@ -1,4 +1,5 @@
 import pathlib
+import sqlite3
 import sys
 import unittest
 
@@ -195,6 +196,33 @@ class StoreTests(unittest.TestCase):
         self.assertEqual([batch.id for batch in batches], [second, first])
         self.assertEqual(self.store.latest_pending_batch().id, second)
         self.assertEqual(len(self.store.get_batch(first).entries), 1)
+
+    def test_legacy_mdcx_cache_is_removed_on_open(self):
+        db = self.ws.path / "legacy.db"
+        # Simulate a database written by the discarded v3.0 MDCx experiment.
+        connection = sqlite3.connect(str(db))
+        connection.executescript(
+            """
+            CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO settings(key, value) VALUES('mdcx', '{"home":"D:/tools/mdcx"}');
+            INSERT INTO settings(key, value) VALUES('last_folder', '"C:/media"');
+            CREATE TABLE metadata_cache (code TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL);
+            INSERT INTO metadata_cache(code, payload, updated_at) VALUES('SSIS-123', '{}', '2027-01-01T00:00:00+00:00');
+            """
+        )
+        connection.commit()
+        connection.close()
+
+        store = Store(db)
+        self.assertIsNone(store.get_setting("mdcx"))
+        self.assertEqual(store.get_setting("last_folder"), "C:/media")
+        connection = sqlite3.connect(str(db))
+        try:
+            tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            self.assertNotIn("metadata_cache", tables)
+            self.assertIn("batches", tables)
+        finally:
+            connection.close()
 
 
 if __name__ == "__main__":

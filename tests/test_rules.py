@@ -59,6 +59,15 @@ class RuleEngineTests(unittest.TestCase):
         # A folder name is treated like primary media.
         self.assertEqual(rn("SSIS00123 女优名 extra", is_dir=True).target, "SSIS-123")
 
+    def test_fc2_ppv_codes(self):
+        self.assertEqual(rn("FC2-PPV-1234567.mp4").target, "FC2-PPV-1234567.mp4")
+        self.assertEqual(rn("fc2ppv1234567.mp4").target, "FC2-PPV-1234567.mp4")
+        self.assertEqual(rn("FC2-1234567 女优名.mp4").target, "FC2-PPV-1234567.mp4")
+        self.assertEqual(rn("FC2 PPV 1234567 女优名.mp4").target, "FC2-PPV-1234567.mp4")
+        self.assertEqual(rn("FC2 PPV 1234567.chs.srt").target, "FC2-PPV-1234567.chs.srt")
+        self.assertEqual(rn("FC2-PPV-1234567.mp4").target, "FC2-PPV-1234567.mp4")
+        self.assertEqual(rn("FC2-PPV-1234567", is_dir=True).target, "FC2-PPV-1234567")
+
     def test_hhb_and_decoration_cleanup(self):
         self.assertEqual(rn("SSIS00123hhb.mp4").target, "SSIS-123.mp4")
         self.assertEqual(rn("myfile_hhb-junk.mp4").target, "myfile.mp4")

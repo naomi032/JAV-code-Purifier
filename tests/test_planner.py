@@ -1,3 +1,4 @@
+import os
 import pathlib
 import sys
 import unittest
@@ -123,6 +124,30 @@ class PlannerTests(unittest.TestCase):
         self.touch("ABP001.mp4")
         plan = build_plan(self.root)
         self.assertEqual([row.name for row in plan.rows], ["ABP001.mp4"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows file attributes")
+    def test_windows_hidden_and_system_entries_are_skipped(self):
+        import ctypes
+
+        hidden_file = self.touch("HIDDEN00001.mp4")
+        system_file = self.touch("SYSTEM00002.mp4")
+        visible_file = self.touch("VISIBLE00003.mp4")
+        ctypes.windll.kernel32.SetFileAttributesW(str(hidden_file), 0x2)
+        ctypes.windll.kernel32.SetFileAttributesW(str(system_file), 0x4)
+        self.touch("HIDDEN FOLDER/SSIS00001.mp4")
+        self.touch("VISIBLE FOLDER/SSIS00002.mp4")
+        ctypes.windll.kernel32.SetFileAttributesW(str(self.root / "HIDDEN FOLDER"), 0x2)
+
+        plan = build_plan(self.root)
+        self.assertEqual([row.name for row in plan.rows], ["VISIBLE00003.mp4"])
+
+        recursive = build_plan(self.root, recursive=True)
+        self.assertEqual(
+            {row.id for row in recursive.rows},
+            {"VISIBLE00003.mp4", "VISIBLE FOLDER/SSIS00002.mp4"},
+        )
+        folders = build_plan(self.root, Scope.FOLDERS)
+        self.assertEqual([row.name for row in folders.rows], ["VISIBLE FOLDER"])
 
     def test_missing_folder_raises(self):
         with self.assertRaises(FileNotFoundError):

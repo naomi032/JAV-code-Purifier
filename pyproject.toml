@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jav-code-purifier"
-version = "3.0.0"
-description = "本地优先的文件名整理 + MDCx 元数据刮削工作台，提供 WebUI 与 PyQt5 原生桌面 GUI。"
+version = "3.1.0"
+description = "本地优先的媒体文件名整理器，提供 WebUI、PyQt5 原生桌面 GUI 与 CLI。"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
@@ -27,7 +27,6 @@ dependencies = []
 
 [project.optional-dependencies]
 gui = ["PyQt5>=5.15"]
-# MDCx is an external optional engine (see docs/MDCX.md); it is not bundled.
 
 [project.scripts]
 javpurifier = "javpurifier.__main__:main"

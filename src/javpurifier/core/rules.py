@@ -71,6 +71,12 @@ PART_RE = re.compile(r"(?i)(?<![A-Za-z])part[ _.-]*0*(\d+)(?![0-9])")
 CODE_RE = re.compile(
     r"(?<![A-Za-z0-9])([A-Za-z]{2,6}|[A-Za-z]{1,2}\d{2,3})[-_ ]?0*(\d{2,5})(?![0-9A-Za-z])"
 )
+# FC2 product ids have longer numeric parts than standard studio codes and are
+# normally written with a PPV marker.  Keep the numeric id untouched.
+FC2_CODE_RE = re.compile(
+    r"(?<![A-Za-z0-9])FC2[-_. ]?(?:PPV[-_. ]?)?(\d{3,9})(?![0-9A-Za-z])",
+    re.IGNORECASE,
+)
 
 INVALID_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
 BRACKETS_RE = re.compile(r"\([^()]*\)|\[[^\[\]]*\]|【[^【】]*】|（[^（）]*）|\{[^{}]*\}")
@@ -299,9 +305,13 @@ def rename_entry(
 
     # 4. Code extraction ---------------------------------------------------------
     code: Optional[str] = None
-    match = find_code(name)
+    fc2_match = FC2_CODE_RE.search(name)
+    match = fc2_match if fc2_match is not None else find_code(name)
     if match is not None:
-        code = format_code(match, options.pad_digits)
+        if fc2_match is not None:
+            code = "FC2-PPV-" + fc2_match.group(1)
+        else:
+            code = format_code(match, options.pad_digits)
         if len(code + ext) > MAX_NAME_LENGTH:
             return RenameOutcome(original=original, target=original, changed=False)
         if is_dir or is_primary_media(ext):

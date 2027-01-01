@@ -1,6 +1,6 @@
 @echo off
 setlocal
-rem Native desktop launcher for Code Purifier x MDCx (requires PyQt5).
+rem Native desktop launcher for JAV Code Purifier (requires PyQt5).
 rem It tries common Python installations and picks the first one with PyQt5.
 if defined PYTHON (
   %PYTHON% "%~dp0run.py" gui %*

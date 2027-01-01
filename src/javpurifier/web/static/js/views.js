@@ -12,7 +12,6 @@ import { diffSegments, esc, fmtBytes, fmtTime, reasonLabel } from './util.js';
 export const NAV = [
   { key: 'overview', label: '概览', icon: 'home' },
   { key: 'workbench', label: '整理', icon: 'layers' },
-  { key: 'scrape', label: '刮削', icon: 'search' },
   { key: 'history', label: '历史', icon: 'history' },
   { key: 'rules', label: '规则', icon: 'sliders' },
   { key: 'settings', label: '设置', icon: 'settings' },
@@ -47,19 +46,10 @@ export const OPTION_META = [
 
 const THEME_LABELS = { auto: '跟随系统', light: '浅色', dark: '深色' };
 const THEME_ICONS = { auto: 'monitor', light: 'sun', dark: 'moon' };
-const JOB_STATUS = {
-  queued: '排队中',
-  running: '刮削中',
-  done: '已完成',
-  partial: '部分完成',
-  failed: '失败',
-  cancelled: '已取消',
-};
-const ITEM_STATUS = { pending: '等待', running: '刮削中', done: '完成', failed: '失败', cancelled: '已取消' };
-
 const SAMPLE_RULES = [
   ['hhd800.com@SSIS00123.chs.srt', 'SSIS-123.chs.srt', '字幕保留语言标记'],
   ['ABP-00001 中文字幕.mp4', 'ABP-001.mp4', '番号统一格式'],
+  ['FC2-PPV-1234567 无码.mp4', 'FC2-PPV-1234567.mp4', 'FC2-PPV 番号'],
   ['SSIS00123.part2_001_002.mp4', 'SSIS-123.part2-cd1.mp4', '分集与 CD 标记'],
   ['T28-123 女优名.mp4', 'T28-123.mp4', '带数字的厂牌前缀'],
 ];
@@ -106,17 +96,6 @@ function primaryButton(action, label, iconName = '', extra = '') {
   return `<button class="btn btn-primary" data-action="${action}" ${extra}>${iconName ? icon(iconName, 15) : ''}${label}</button>`;
 }
 
-function mdcxBadge(state) {
-  const status = state.mdcx;
-  if (!status) {
-    return `<span class="engine-pill is-wait">${spinner(10)} MDCx 检测中</span>`;
-  }
-  if (status.available) {
-    return `<span class="engine-pill is-ok" title="${esc(status.home || '')}">${statusDot('ok')} MDCx 已就绪</span>`;
-  }
-  return `<span class="engine-pill is-off" title="${esc(status.error || '')}">${statusDot('muted')} MDCx 未连接</span>`;
-}
-
 // ---------------------------------------------------------------------------
 // Shell
 // ---------------------------------------------------------------------------
@@ -131,26 +110,21 @@ export function renderShell(state) {
   let viewHtml = '';
   if (route === 'overview') viewHtml = renderOverview(state);
   else if (route === 'workbench') viewHtml = renderWorkbench(state);
-  else if (route === 'scrape') viewHtml = renderScrape(state);
   else if (route === 'history') viewHtml = renderHistory(state);
   else if (route === 'rules') viewHtml = renderRules(state);
   else if (route === 'settings') viewHtml = renderSettings(state);
   else viewHtml = renderOverview(state);
 
-  const engineReady = Boolean(state.mdcx && state.mdcx.available);
-
   return `
     <div class="app-frame">
       <header class="topbar">
-        <a class="brand" href="#/overview" aria-label="Code Purifier × MDCx 概览">
+        <a class="brand" href="#/overview" aria-label="JAV Code Purifier 概览">
           <img class="brand-icon" src="/assets/icon.png" alt="" width="28" height="28">
           <span class="brand-name">Code Purifier</span>
-          <span class="brand-x">×</span>
-          <span class="brand-sub">MDCx</span>
         </a>
         <nav class="topnav" aria-label="主导航">${navHtml}</nav>
         <div class="topbar-right">
-          ${mdcxBadge(state)}
+          <span class="engine-pill is-ok" title="只在本机整理，不联网">${statusDot('ok')} 本地模式</span>
           ${themeButton(state)}
         </div>
       </header>
@@ -164,7 +138,7 @@ export function renderShell(state) {
           <span class="sep">·</span> 仅监听 127.0.0.1
           <span class="sep">·</span> 数据仅存本机
         </span>
-        <span class="status-right">${engineReady ? 'MDCx 已接入' : 'MDCx 未接入'} <span class="sep">·</span> v${esc(state.boot?.version || '3.0.0')}</span>
+        <span class="status-right">版本 ${esc(state.boot?.version || '3.1.0')} <span class="sep">·</span> JAV Code Purifier</span>
       </footer>
     </div>
     ${renderModal(state)}
@@ -179,21 +153,23 @@ function renderOverview(state) {
   const plan = state.plan;
   const counts = plan ? plan.counts : null;
   const folder = state.folder || state.settings?.last_folder || '';
-  const mdcx = state.mdcx;
-  const cacheCount = state.scrape?.cacheCount || 0;
   const history = state.history || [];
-  const cache = state.scrape?.cache || [];
   const latest = history[0];
+  const options = state.settings?.options || {};
+  const customRules = state.settings?.rules || [];
+  const enabledBuiltins = OPTION_META.filter((meta) => options[meta.key]);
   const okCount = counts ? counts.ok : 0;
   const issues = counts ? counts.conflict + counts.invalid : 0;
+  const includedCount = counts ? includedRows(state).length : 0;
 
   const actions = `
     ${primaryButton('open-picker', '选择文件夹', 'folderPlus')}
-    <a class="btn btn-ghost" href="#/scrape">${icon('search', 15)} 打开刮削</a>`;
+    <a class="btn btn-ghost" href="#/workbench">${icon('layers', 15)} 打开整理</a>
+    <a class="btn btn-ghost" href="#/rules">${icon('sliders', 15)} 管理规则</a>`;
 
   const folderNodeSub = folder ? (plan ? `${counts.total} 项已扫描` : '等待预览') : '尚未选择';
-  const renameNodeSub = counts ? `可重命名 ${okCount} 项 · 需处理 ${issues} 项` : '选择文件夹后生成预览';
-  const scrapeNodeSub = mdcx ? (mdcx.available ? `已就绪 · 缓存 ${cacheCount} 条` : '尚未配置引擎') : '正在检测 MDCx';
+  const renameNodeSub = counts ? `可重命名 ${okCount} 项 · 已选 ${includedCount} 项` : '选择文件夹后生成预览';
+  const checkNodeSub = counts ? (issues ? `${issues} 项需处理` : '冲突检查通过') : '应用前自动检查';
   const historyNodeSub = latest ? `最近批次 #${latest.id} · ${fmtTime(latest.created_at)}` : '暂无整理记录';
 
   const flow = `
@@ -208,21 +184,21 @@ function renderOverview(state) {
       <div class="flow-node" role="listitem">
         <span class="flow-node-icon">${icon('layers', 24)}</span>
         <strong>番号净化</strong>
-        <small>统一格式 · 检测冲突</small>
+        <small>统一格式 · 保留附属信息</small>
         <em>${renameNodeSub}</em>
       </div>
       <span class="flow-link" aria-hidden="true"></span>
       <div class="flow-node" role="listitem">
-        <span class="flow-node-icon">${icon('search', 24)}</span>
-        <strong>MDCx 元数据</strong>
-        <small>标题 · 演员 · 发行</small>
-        <em>${scrapeNodeSub}</em>
+        <span class="flow-node-icon">${icon('shieldCheck', 24)}</span>
+        <strong>冲突检查</strong>
+        <small>重复 · 已存在 · 非法字符</small>
+        <em>${checkNodeSub}</em>
       </div>
       <span class="flow-link" aria-hidden="true"></span>
       <div class="flow-node" role="listitem">
         <span class="flow-node-icon">${icon('history', 24)}</span>
-        <strong>媒体库</strong>
-        <small>本地缓存 · 随时撤销</small>
+        <strong>安全重命名</strong>
+        <small>只改名称 · 整批可撤销</small>
         <em>${historyNodeSub}</em>
       </div>
     </div>`;
@@ -241,23 +217,15 @@ function renderOverview(state) {
            ${primaryButton('open-picker', '选择文件夹', 'folderPlus', 'data-inline="1"')}`}
     </section>`;
 
-  let mdcxBody = '';
-  if (!mdcx) {
-    mdcxBody = `<p class="muted-text">${spinner(12)} 正在检测 MDCx 引擎…</p>`;
-  } else if (mdcx.available) {
-    mdcxBody = `
-      <div class="status-line">${statusDot('ok')}<span>引擎已就绪</span><span class="mono">${esc(mdcx.python_version || '')}</span></div>
-      <div class="path-line mono" title="${esc(mdcx.home || '')}">${esc(mdcx.home || '')}</div>
-      <p class="muted-text">站点：${esc((mdcx.sites || []).join(' · ') || '—')}</p>`;
-  } else {
-    mdcxBody = `
-      <div class="status-line">${statusDot('muted')}<span>尚未接入 MDCx</span></div>
-      <p class="muted-text">${esc(mdcx.error || '在设置中填写 MDCx 目录后即可按番号刮削元数据。')}</p>`;
-  }
-  const mdcxPanel = `
+  const rulesPanel = `
     <section class="panel side-panel">
-      <div class="panel-head"><h2>MDCx 引擎</h2><a class="panel-link" href="#/settings">配置 ${icon('chevronRight', 13)}</a></div>
-      ${mdcxBody}
+      <div class="panel-head"><h2>规则概览</h2><a class="panel-link" href="#/rules">配置 ${icon('chevronRight', 13)}</a></div>
+      <div class="kv-rows">
+        <div><span>内置规则</span><strong>${enabledBuiltins.length} / ${OPTION_META.length} 开启</strong></div>
+        <div><span>自定义规则</span><strong>${customRules.length} 条</strong></div>
+        <div><span>已选择</span><strong>${counts ? includedCount + ' 项' : '—'}</strong></div>
+      </div>
+      <p class="muted-text">${enabledBuiltins.length ? enabledBuiltins.map((meta) => meta.short).join(' · ') : '内置开关全部关闭，可在规则页重新开启。'}</p>
     </section>`;
 
   const historyRows = history.length
@@ -271,16 +239,19 @@ function renderOverview(state) {
       }).join('')
     : `<div class="empty-inline">${icon('history', 15)} 还没有重命名记录。应用一次整理后，这里会出现可撤销的批次。</div>`;
 
-  const metaRows = cache.length
-    ? cache.slice(0, 4).map((item) => `<a class="mini-row" href="#/scrape">
-          <span class="mini-code mono">${esc(item.code)}</span>
-          <span class="mini-title"><strong>${esc(item.title || '（无标题）')}</strong><small>${esc((item.actors || []).join(' / ') || '—')}${item.release ? ' · ' + esc(item.release) : ''}</small></span>
-          <span class="mini-src">${esc((item.sites || []).join(' / ') || item.source || '')}</span>
-        </a>`).join('')
-    : `<div class="empty-inline">${icon('search', 15)} 还没有缓存的元数据。打开刮削页，输入番号即可通过 MDCx 获取。</div>`;
+  const safetyPanel = `
+    <section class="panel">
+      <div class="panel-head"><h2>安全保护</h2><span class="panel-note">${icon('shieldCheck', 14)} 应用前按磁盘现状重新计算</span></div>
+      <div class="kv-rows">
+        <div><span>扫描方式</span><strong>只读扫描，不读取文件内容</strong></div>
+        <div><span>应用方式</span><strong>仅同目录改名，不覆盖目标</strong></div>
+        <div><span>冲突处理</span><strong>重复、已存在、非法名称提前拦截</strong></div>
+        <div><span>撤销</span><strong>每批记录，可整批还原</strong></div>
+      </div>
+    </section>`;
 
   return `
-    ${pageHead(state, 'OVERVIEW', '概览', '文件名净化、MDCx 元数据刮削与可撤销的整理记录，都在这个本地工作台里。', actions)}
+    ${pageHead(state, 'OVERVIEW', '概览', '从一个文件夹开始：扫描、净化番号、检查冲突，再安全地应用并随时撤销。', actions)}
     <section class="flow-grid reveal">
       <div class="panel flow-panel">
         <div class="panel-head"><h2>工作流</h2><span class="panel-note">${icon('shieldCheck', 14)} 本地优先 · 不上传任何文件</span></div>
@@ -288,12 +259,12 @@ function renderOverview(state) {
         <div class="flow-actions">
           ${primaryButton('open-picker', folder ? '更换文件夹' : '选择文件夹开始', 'folderPlus')}
           <a class="btn btn-ghost" href="#/workbench">${icon('layers', 15)} 打开整理</a>
-          <a class="btn btn-ghost" href="#/scrape">${icon('search', 15)} 开始刮削</a>
+          <a class="btn btn-ghost" href="#/rules">${icon('sliders', 15)} 查看规则</a>
         </div>
       </div>
       <div class="side-stack">
         ${folderPanel}
-        ${mdcxPanel}
+        ${rulesPanel}
       </div>
     </section>
     <section class="overview-grid reveal">
@@ -301,10 +272,7 @@ function renderOverview(state) {
         <div class="panel-head"><h2>最近整理</h2><a class="panel-link" href="#/history">全部历史 ${icon('chevronRight', 13)}</a></div>
         <div class="mini-list">${historyRows}</div>
       </div>
-      <div class="panel">
-        <div class="panel-head"><h2>最近刮削</h2><a class="panel-link" href="#/scrape">打开刮削 ${icon('chevronRight', 13)}</a></div>
-        <div class="mini-list">${metaRows}</div>
-      </div>
+      ${safetyPanel}
     </section>`;
 }
 
@@ -507,6 +475,7 @@ function tableCard(state) {
 
   const visibleOk = rows.filter((row) => row.status === 'ok');
   const allVisibleIncluded = visibleOk.length > 0 && visibleOk.every((row) => !state.excluded.has(row.id));
+  const manualCount = Object.keys(state.overrides || {}).length;
 
   const bodyHtml = rows.length
     ? rows.map((row) => renderRow(state, row)).join('')
@@ -522,6 +491,7 @@ function tableCard(state) {
       <div class="table-toolbar">
         <div class="ftabs" role="tablist" aria-label="筛选">${tabsHtml}</div>
         <div class="toolbar-right">
+          ${manualCount ? `<button class="btn btn-ghost btn-sm" data-action="reset-overrides" title="清除所有手动修改，恢复推荐名称">${icon('undo', 13)} 重置手动修改（${manualCount}）</button>` : ''}
           <div class="search-box">
             ${icon('search', 14)}
             <input id="search-input" type="search" data-input="search" value="${esc(state.search)}" placeholder="搜索名称…" autocomplete="off" spellcheck="false" aria-label="搜索名称">
@@ -563,7 +533,7 @@ function renderWorkbench(state) {
           iconName: 'folderPlus',
           title: '选择一个文件夹开始整理',
           text: '选择后会立即生成预览：原文件名、新文件名与冲突一目了然。整个过程只读扫描，确认前不会改动任何文件。',
-          actions: `${primaryButton('open-picker', '选择文件夹', 'folderPlus')}<a class="btn btn-ghost" href="#/scrape">打开刮削</a>`,
+          actions: `${primaryButton('open-picker', '选择文件夹', 'folderPlus')}<a class="btn btn-ghost" href="#/rules">${icon('sliders', 14)} 查看规则</a>`,
         })}
       </section>`;
   }
@@ -612,156 +582,6 @@ function renderWorkbench(state) {
     : '';
 
   return `${head}${banner}${folderBar(state)}${scopeRow(state)}${statsCard(state)}${rulesStrip(state)}${tableCard(state)}`;
-}
-
-// ---------------------------------------------------------------------------
-// Scrape (MDCx)
-// ---------------------------------------------------------------------------
-
-function mdcxStatusPanel(state) {
-  const status = state.mdcx;
-  if (state.mdcxLoading && !status) {
-    return `<section class="panel"><div class="empty-inline">${spinner(14)} 正在检测 MDCx 引擎…</div></section>`;
-  }
-  if (!status) {
-    return `<section class="panel"><div class="empty-inline">${spinner(14)} 正在检测 MDCx 引擎…</div></section>`;
-  }
-  if (!status.available) {
-    const hints = (status.hints || []).map((hint) => `<li>${esc(hint)}</li>`).join('');
-    const issues = (status.issues || []).slice(0, 3).map((issue) => `<li class="issue">${esc(issue)}</li>`).join('');
-    return `
-      <section class="callout callout-warn reveal">
-        <div class="callout-icon">${icon('alert', 18)}</div>
-        <div class="callout-body">
-          <strong>MDCx 引擎还没有接入</strong>
-          <p>${esc(status.error || '需要单独安装 MDCx 并配置其目录与 Python。')}</p>
-          ${issues ? `<ul class="hints-list">${issues}</ul>` : ''}
-          ${hints ? `<ul class="hints-list">${hints}</ul>` : ''}
-          <div class="callout-actions">
-            <button class="btn btn-soft btn-sm" data-action="detect-mdcx" ${state.mdcxLoading ? 'disabled' : ''}>${icon('refresh', 14)} 重新检测</button>
-            <a class="btn btn-ghost btn-sm" href="#/settings">${icon('settings', 14)} 配置 MDCx</a>
-          </div>
-        </div>
-      </section>`;
-  }
-  return `
-    <section class="panel engine-card reveal">
-      <div class="engine-main">
-        <span class="engine-dot ok">${statusDot('ok')}</span>
-        <div class="engine-copy">
-          <strong>MDCx 引擎已就绪</strong>
-          <small class="mono" title="${esc(status.home || '')}">${esc(status.home || '')}</small>
-        </div>
-      </div>
-      <div class="engine-meta">
-        <span class="chip chip-muted">Python ${esc(status.python_version || '')}</span>
-        <span class="chip chip-muted">${esc((status.sites || []).join(' · ') || '—')}</span>
-      </div>
-      <div class="engine-actions">
-        <button class="btn btn-ghost btn-sm" data-action="detect-mdcx" ${state.mdcxLoading ? 'disabled' : ''}>${state.mdcxLoading ? spinner(13) : icon('refresh', 14)} 重新检测</button>
-        <button class="btn btn-ghost btn-sm" data-action="launch-mdcx">${icon('external', 14)} 启动 MDCx 桌面版</button>
-      </div>
-    </section>`;
-}
-
-function renderJob(state) {
-  const job = state.scrape.job;
-  if (!job) return '';
-  const running = job.status === 'queued' || job.status === 'running';
-  const percent = job.total ? Math.round((job.completed / job.total) * 100) : 0;
-  const items = (job.items || [])
-    .map((item) => {
-      const meta = item.metadata || {};
-      const details = item.status === 'failed'
-        ? `<span class="job-error">${esc(item.error || '失败')}</span>`
-        : meta.title
-          ? `<span class="job-title">${esc(meta.title)}</span>`
-          : '';
-      return `<div class="job-item is-${item.status}">
-        <span class="job-code mono">${esc(item.code)}</span>
-        <span class="chip chip-${item.status === 'done' ? 'ok' : item.status === 'failed' ? 'bad' : item.status === 'running' ? 'info' : 'muted'}">${ITEM_STATUS[item.status] || item.status}</span>
-        ${details}
-      </div>`;
-    })
-    .join('');
-  return `
-    <section class="panel job-panel reveal">
-      <div class="panel-head">
-        <h2>${icon(running ? 'refresh' : 'checkCircle', 16)} 刮削任务 <span class="job-id mono">#${esc(job.id)}</span></h2>
-        <div class="job-head-right">
-          <span class="chip chip-${job.status === 'done' ? 'ok' : job.status === 'failed' ? 'bad' : job.status === 'partial' || job.status === 'cancelled' ? 'warn' : 'info'}">${JOB_STATUS[job.status] || job.status}</span>
-          ${running ? `<button class="btn btn-ghost btn-sm" data-action="cancel-scrape">${icon('x', 13)} 取消</button>` : ''}
-        </div>
-      </div>
-      <div class="progress" role="progressbar" aria-valuenow="${percent}" aria-valuemin="0" aria-valuemax="100"><span class="progress-bar" style="width:${percent}%"></span></div>
-      <div class="job-meta"><span>${job.completed} / ${job.total} 已完成</span><span class="sep">·</span><span>成功 ${job.succeeded}</span><span class="sep">·</span><span>失败 ${job.failed}</span></div>
-      ${items ? `<div class="job-items">${items}</div>` : ''}
-    </section>`;
-}
-
-function renderMetadataList(state) {
-  const cache = state.scrape.cache || [];
-  if (!cache.length) {
-    return `<div class="empty-inline">${icon('info', 15)} 本地还没有缓存的元数据。刮削成功后，结果会自动保存在这里。</div>`;
-  }
-  return cache
-    .slice(0, 60)
-    .map((item) => {
-      const tags = (item.tags || []).slice(0, 6).map((tag) => `<span class="tag">${esc(tag)}</span>`).join('');
-      const actors = (item.actors || []).join(' / ') || '—';
-      const lineBits = [actors, item.release, item.studio || item.publisher || item.series].filter(Boolean);
-      return `
-        <article class="meta-card">
-          <div class="meta-tile" aria-hidden="true"><span>${esc(String(item.code || '').split('-')[0] || '?')}</span><small>${esc(String(item.code || '').split('-').slice(1).join('-') || '')}</small></div>
-          <div class="meta-body">
-            <div class="meta-top"><span class="meta-code mono">${esc(item.code || '')}</span><span class="meta-src">${esc((item.sites || []).join(' / ') || item.source || '')}</span></div>
-            <h3 class="meta-title">${esc(item.title || '（无标题）')}</h3>
-            <p class="meta-line">${esc(lineBits.join(' · '))}</p>
-            ${tags ? `<div class="meta-tags">${tags}</div>` : ''}
-            ${item.outline ? `<p class="meta-outline">${esc(String(item.outline).slice(0, 160))}${String(item.outline).length > 160 ? '…' : ''}</p>` : ''}
-            <div class="meta-foot">${item.original_title ? `<span title="${esc(item.original_title)}">原标题：${esc(String(item.original_title).slice(0, 46))}</span>` : ''}<span>缓存于 ${esc(fmtTime(item.cached_at || item.fetched_at))}</span></div>
-          </div>
-        </article>`;
-    })
-    .join('');
-}
-
-function renderScrape(state) {
-  const status = state.mdcx;
-  const available = Boolean(status && status.available);
-  const jobRunning = Boolean(state.scrape.job && ['queued', 'running'].includes(state.scrape.job.status));
-  const actions = `<a class="btn btn-ghost" href="#/settings">${icon('settings', 15)} 引擎设置</a>`;
-  const head = pageHead(state, 'SCRAPE', '刮削', '通过 MDCx 引擎按番号获取标题、演员与发行元数据；结果缓存在本地，离线也可以查看。', actions);
-
-  const planCodes = state.plan ? [...new Set(state.plan.rows.map((row) => row.code).filter(Boolean))] : [];
-  const codesPlaceholder = 'SSIS-123\nABP-001\n每行一个，或用逗号分隔';
-  const form = `
-    <section class="panel scrape-form reveal">
-      <div class="panel-head">
-        <div><h2>番号列表</h2><p>将交给 MDCx 的抓取器逐个查询；一次最多 30 个番号。</p></div>
-        <span class="panel-note">${icon('info', 13)} 站点：${esc((status?.sites || state.mdcxConfig?.sites || []).join(' · ') || '—')}</span>
-      </div>
-      <textarea id="scrape-codes" class="textarea mono" data-input="scrape-codes" rows="3" placeholder="${codesPlaceholder}" spellcheck="false" aria-label="要刮削的番号列表">${esc(state.scrape.codes)}</textarea>
-      <div class="form-foot">
-        <span class="field-hint">${planCodes.length ? `当前预览中识别到 ${planCodes.length} 个番号` : '还没有整理预览时可以手动输入番号'}</span>
-        <div class="form-actions">
-          <button class="btn btn-ghost btn-sm" data-action="fill-plan-codes" ${planCodes.length ? '' : 'disabled'}>${icon('layers', 14)} 从当前预览填入</button>
-          <button class="btn btn-primary btn-sm" data-action="start-scrape" ${!available || state.scrape.starting || jobRunning ? 'disabled' : ''}>${state.scrape.starting || jobRunning ? spinner(13) + ' 刮削中…' : icon('search', 14) + ' 开始刮削'}</button>
-        </div>
-      </div>
-    </section>`;
-
-  const jobHtml = renderJob(state);
-  const metaPanel = `
-    <section class="panel metadata-panel reveal">
-      <div class="panel-head">
-        <div><h2>本地元数据库</h2><p>已缓存 ${state.scrape.cacheCount || 0} 个番号 · 最近更新在前</p></div>
-        <button class="btn btn-ghost btn-sm" data-action="refresh-metadata" ${state.scrape.cacheLoading ? 'disabled' : ''}>${state.scrape.cacheLoading ? spinner(13) : icon('refresh', 14)} 刷新</button>
-      </div>
-      <div class="meta-list">${renderMetadataList(state)}</div>
-    </section>`;
-
-  return `${head}${mdcxStatusPanel(state)}${form}${jobHtml}${metaPanel}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -991,50 +811,8 @@ function renderRules(state) {
 // Settings
 // ---------------------------------------------------------------------------
 
-function mdcxSettingsPanel(state) {
-  const status = state.mdcx;
-  const form = state.mdcxForm || { home: '', python: '', sites: '', proxy: '', timeout: 20, retries: 1 };
-  const badge = status
-    ? status.available
-      ? '<span class="chip chip-ok">已就绪</span>'
-      : '<span class="chip chip-muted">未连接</span>'
-    : '<span class="chip chip-muted">检测中</span>';
-  const detail = [];
-  if (status && status.available) {
-    detail.push(`<div class="status-line">${statusDot('ok')}<span>已找到可用的 MDCx：<span class="mono">${esc(status.home)}</span></span></div>`);
-    detail.push(`<p class="muted-text">Python ${esc(status.python_version)} · ${esc(status.python)}</p>`);
-  } else if (status && status.error) {
-    detail.push(`<div class="callout-inline">${icon('alert', 14)}<span>${esc(status.error)}</span></div>`);
-  }
-  for (const issue of (status?.issues || []).slice(0, 3)) detail.push(`<div class="issue-line">${icon('info', 13)} ${esc(issue)}</div>`);
-  for (const hint of (status?.available ? [] : status?.hints || []).slice(0, 4)) detail.push(`<div class="issue-line">${esc(hint)}</div>`);
-
-  return `
-    <section class="panel span-2 reveal" id="mdcx-settings">
-      <div class="panel-head">
-        <div><h2>MDCx 集成</h2><p>可选的外部元数据引擎（GPLv3 独立项目，通过它自己的命令行调用，不分发其代码）。</p></div>
-        ${badge}
-      </div>
-      <div class="form-grid">
-    <div class="field field-wide"><label for="mdcx-home">MDCx 源码目录</label><input id="mdcx-home" class="input mono" data-input="mdcx-home" value="${esc(form.home)}" placeholder="例如：D:\\tools\\mdcx-new（须包含 mdcx\\cmd\\crawl.py，不是 exe 目录）" autocomplete="off" spellcheck="false"></div>
-        <div class="field field-wide"><label for="mdcx-python">Python 解释器（可留空自动探测 .venv）</label><input id="mdcx-python" class="input mono" data-input="mdcx-python" value="${esc(form.python)}" placeholder="例如：D:\\tools\\mdcx\\.venv\\Scripts\\python.exe" autocomplete="off" spellcheck="false"></div>
-        <div class="field"><label for="mdcx-sites">抓取站点（逗号分隔）</label><input id="mdcx-sites" class="input mono" data-input="mdcx-sites" value="${esc(form.sites)}" placeholder="airav_cc, javbus" autocomplete="off" spellcheck="false"></div>
-        <div class="field"><label for="mdcx-proxy">代理（可选）</label><input id="mdcx-proxy" class="input mono" data-input="mdcx-proxy" value="${esc(form.proxy)}" placeholder="http://127.0.0.1:7890" autocomplete="off" spellcheck="false"></div>
-        <div class="field field-small"><label for="mdcx-timeout">单站超时（秒）</label><input id="mdcx-timeout" class="input" type="number" min="5" max="120" data-input="mdcx-timeout" value="${esc(form.timeout)}"></div>
-        <div class="field field-small"><label for="mdcx-retries">重试次数</label><input id="mdcx-retries" class="input" type="number" min="0" max="3" data-input="mdcx-retries" value="${esc(form.retries)}"></div>
-      </div>
-      <div class="form-actions">
-        <button class="btn btn-primary btn-sm" data-action="save-mdcx" ${state.mdcxSaving ? 'disabled' : ''}>${state.mdcxSaving ? spinner(13) + ' 检测中…' : icon('check', 14) + ' 保存并检测'}</button>
-        <button class="btn btn-ghost btn-sm" data-action="detect-mdcx" ${state.mdcxLoading ? 'disabled' : ''}>${state.mdcxLoading ? spinner(13) : icon('refresh', 14)} 重新检测</button>
-        <button class="btn btn-ghost btn-sm" data-action="launch-mdcx" ${status && status.available ? '' : 'disabled'}>${icon('external', 14)} 启动 MDCx 桌面版</button>
-        <span class="muted-text">可用站点示例：${esc((status?.known_sites || []).slice(0, 8).join(', ') || 'airav_cc, javbus, jav321, javdb, dmm …')}</span>
-      </div>
-      <div class="mdcx-detail">${detail.join('')}</div>
-    </section>`;
-}
-
 function renderSettings(state) {
-  const head = pageHead(state, 'SETTINGS', '设置', '外观、MDCx 引擎、本地数据与旧版本迁移。');
+  const head = pageHead(state, 'SETTINGS', '设置', '外观、本地数据与旧版本迁移。');
   const prefs = [
     { key: 'auto', label: '跟随系统', icon: 'monitor' },
     { key: 'light', label: '浅色', icon: 'sun' },
@@ -1061,14 +839,13 @@ function renderSettings(state) {
 
   return `${head}
     <div class="settings-grid">
-      ${mdcxSettingsPanel(state)}
       <section class="panel reveal">
         <div class="panel-head"><div><h2>外观</h2><p>选择界面主题，变化会立即生效并保存在当前浏览器。</p></div></div>
         <div class="theme-options">${themeOptions}</div>
       </section>
 
       <section class="panel reveal">
-        <div class="panel-head"><div><h2>数据与存储</h2><p>设置、自定义规则、历史与元数据缓存全部保存在本机 SQLite 数据库中。</p></div></div>
+        <div class="panel-head"><div><h2>数据与存储</h2><p>设置、自定义规则与历史全部保存在本机 SQLite 数据库中。</p></div></div>
         <div class="kv-list">
           <div class="kv"><span class="kv-label">数据目录</span><span class="kv-value mono" title="${esc(state.boot.data_dir)}">${esc(state.boot.data_dir)}</span></div>
           <div class="kv"><span class="kv-label">数据库</span><span class="kv-value mono" title="${esc(state.boot.db_path)}">${esc(state.boot.db_path)}</span></div>
@@ -1076,7 +853,7 @@ function renderSettings(state) {
         </div>
         <div class="panel-actions">
           <button class="btn btn-ghost btn-sm" data-action="open-data-dir">${icon('folder', 14)} 打开数据目录</button>
-          <span class="muted-text">${icon('lock', 13)} 不联网、不上传、不收集遥测（仅 MDCx 刮削会访问所配置的站点）</span>
+          <span class="muted-text">${icon('lock', 13)} 不联网、不上传、不收集遥测</span>
         </div>
       </section>
 
@@ -1092,15 +869,14 @@ function renderSettings(state) {
       </section>
 
       <section class="panel reveal">
-        <div class="panel-head"><div><h2>关于</h2><p>本地优先的文件名整理与元数据工作台。</p></div></div>
+        <div class="panel-head"><div><h2>关于</h2><p>本地优先的文件名整理工作台。</p></div></div>
         <div class="about">
           <img class="about-mark" src="/assets/icon.png" alt="Code Purifier 原版图标" width="44" height="44">
-          <div><strong>JAV Code Purifier × MDCx</strong><p>v${esc(state.boot.version)} · 本项目 MIT · MDCx 为独立 GPLv3 项目</p></div>
+          <div><strong>JAV Code Purifier</strong><p>v${esc(state.boot.version)} · 本项目 MIT</p></div>
         </div>
-        <p class="muted-text">整理、历史、规则与缓存全部在本机完成；只有你主动发起刮削时，MDCx 才会访问所配置的站点。</p>
+        <p class="muted-text">整理、历史与规则全部在本机完成；只读扫描，不支持删除文件，也不会联网。原版图标取自旧版 FileRenamer.exe 的嵌入资源。</p>
         <div class="panel-actions">
           <a class="btn btn-ghost btn-sm" href="https://github.com/naomi032/JAV-code-Purifier" target="_blank" rel="noopener noreferrer">${icon('external', 13)} 本项目仓库</a>
-        <a class="btn btn-ghost btn-sm" href="https://github.com/longyudev/mdcx-new" target="_blank" rel="noopener noreferrer">${icon('external', 13)} MDCx 上游</a>
         </div>
       </section>
     </div>`;

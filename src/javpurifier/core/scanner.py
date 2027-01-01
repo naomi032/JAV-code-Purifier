@@ -19,6 +19,8 @@ SKIP_FILE_EXTENSIONS = frozenset(
 SYSTEM_NAMES = frozenset(
     {"thumbs.db", "desktop.ini", "$recycle.bin", "system volume information", "lost+found"}
 )
+_FILE_ATTRIBUTE_HIDDEN = 0x2
+_FILE_ATTRIBUTE_SYSTEM = 0x4
 _NATURAL_PART_RE = re.compile(r"(\d+)")
 
 
@@ -34,6 +36,13 @@ def _is_hidden(name: str) -> bool:
 
 def _is_system(name: str) -> bool:
     return name.casefold() in SYSTEM_NAMES
+
+
+def _has_hidden_or_system_attribute(stat_result: os.stat_result) -> bool:
+    """True for Windows entries marked hidden/system (0 elsewhere)."""
+
+    attributes = getattr(stat_result, "st_file_attributes", 0)
+    return bool(attributes & (_FILE_ATTRIBUTE_HIDDEN | _FILE_ATTRIBUTE_SYSTEM))
 
 
 def scan_folder(
@@ -82,6 +91,9 @@ def scan_folder(
                     try:
                         if not item.is_dir(follow_symlinks=False):
                             continue
+                        if _has_hidden_or_system_attribute(item.stat(follow_symlinks=False)):
+                            skipped += 1
+                            continue
                         entries.append(
                             Entry(id=name, name=name, parent="", kind="folder", ext="")
                         )
@@ -98,7 +110,7 @@ def scan_folder(
                     continue
                 full = os.path.join(dirpath, dirname)
                 try:
-                    if os.path.islink(full):
+                    if os.path.islink(full) or _has_hidden_or_system_attribute(os.stat(full, follow_symlinks=False)):
                         continue
                 except OSError:
                     continue
@@ -120,6 +132,9 @@ def scan_folder(
                         continue
                     stat_result = os.stat(full)
                 except OSError:
+                    skipped += 1
+                    continue
+                if _has_hidden_or_system_attribute(stat_result):
                     skipped += 1
                     continue
                 ext = os.path.splitext(filename)[1]
@@ -155,6 +170,9 @@ def scan_folder(
                             continue
                         stat_result = item.stat(follow_symlinks=False)
                     except OSError:
+                        skipped += 1
+                        continue
+                    if _has_hidden_or_system_attribute(stat_result):
                         skipped += 1
                         continue
                     entries.append(

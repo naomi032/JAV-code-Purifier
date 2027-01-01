@@ -19,6 +19,7 @@ rename_entry("hhd800.com@SSIS00123.chs.srt").target   # -> "SSIS-123.chs.srt"
    - 旧版形式：结尾的 `_NNN_NNN`（两个三位数字下划线分隔），取第一组作为 CD 号，规范为 `-cdN`。
 5. **提取分集标记**。查找 `part` + 可选分隔符 + 可选前导零 + 数字（不区分大小写，`part` 前不能紧挨字母），规范为 `partN`；`part` 之后的文字按原逻辑视为噪声丢弃。例如 `SSIS00123 Part.03.mp4` → 分集 `part3`。
 6. **识别番号**。在剩余文本中找第一个“像番号”的 token：
+   - `FC2` / `FC2-PPV` 优先：`FC2-PPV-1234567`、`FC2PPV1234567`、`FC2-1234567` 等价规范为 `FC2-PPV-1234567`；数字部分保留 3–9 位且不截断；
    - 模式：`2–6 个字母` 或 `1–2 个字母 + 2–3 位数字`（如 `T28`），可选 `-` / `_` / 空格，随后是数字（先吃掉前导零，保留 2–5 位有效数字）；
    - 前后不能紧贴 ASCII 字母或数字（因此 `x264`、`h265`、`S01E01` 不会被截取）；
    - 排除技术词前缀：`fhd uhd hd sd hdr sdr qhd fullhd avc hevc xvid divx h264 h265 x264 x265 web webrip bluray bdrip dvdrip hdtv remux mp4 mkv avi mov wmv flv mpeg mpg aac ac3 dts mp3 jpg jpeg png webp gif bmp video movie clip sample trailer teaser scene`；
@@ -60,6 +61,7 @@ rename_entry("hhd800.com@SSIS00123.chs.srt").target   # -> "SSIS-123.chs.srt"
 | `SSIS-123.part2-cd1.mp4` | 不变 |
 | `SSIS-123.chs.srt` | 不变 |
 | `SSIS-123-1.srt` | 不变 |
+| `FC2-PPV-1234567.mp4` | 不变 |
 
 自定义规则里只有 `prefix` / `suffix` 做了幂等保护。`replace` 是普通字面量替换：如果“替换为”包含“查找内容”（例如 `foo → foobar`），每次应用会继续变化，这是替换语义本身决定的，界面上有对应提示。
 
@@ -71,6 +73,7 @@ rename_entry("hhd800.com@SSIS00123.chs.srt").target   # -> "SSIS-123.chs.srt"
 | `www.98T.la@SSIS00123.mp4` | `SSIS-123.mp4` | 同上 |
 | `user@example.com@SSIS00123.mp4` | `SSIS-123.mp4` | 多个 `@` 标签 |
 | `ssis-123.MP4` | `SSIS-123.MP4` | 扩展名大小写保留 |
+| `fc2ppv1234567 无码.mp4` | `FC2-PPV-1234567.mp4` | FC2-PPV 番号 |
 | `Abp00001.mp4` | `ABP-001.mp4` | 字母大写、去前导零、补三位 |
 | `MIDE00099.mp4` | `MIDE-099.mp4` | 补零 |
 | `T28-123.mp4` | `T28-123.mp4` | 带数字的厂牌前缀 |
