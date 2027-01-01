@@ -2,6 +2,21 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本遵循语义化版本。
 
+## [Unreleased]
+
+### Changed
+
+- MDCx 对接说明与安装提示切换到持续维护的 [longyudev/mdcx-new](https://github.com/longyudev/mdcx-new)（`sqzw-x/mdcx` 的维护分支）；源码自动探测优先寻找 `mdcx-new` / `references/mdcx-new`，同时保留对旧 `mdcx` 目录的兼容。
+- 站点提示列表更新为 `mdcx-new` 的站点集合，并保留旧版站点；新增 `jable`、`javfree`、`madou`。
+- Python 最低版本提示从 3.13 精确到 MDCx 要求的 3.13.4；设置占位提示改为源码根目录示例 `D:\tools\mdcx-new`。
+
+### Fixed
+
+- **Release exe 被当作源码目录时无法诊断**：`C:\Users\ADMIN\Downloads\mdcx` 这类只包含 `MDCx-*.exe` / `MDCx.config` / `config.json` / `userdata` 的目录，现在会返回 `available: false`、`exe_only: true`，并明确提示“exe 版不含 `mdcx/cmd/crawl.py`，不能用于自动刮削”，同时给出源码版安装步骤。之前只显示泛泛的“未找到 MDCx 目录”。
+- 测试新增 exe-only 诊断与 `mdcx-new` 自动探测用例，测试数量增至 98 项。
+
+详细说明见 [docs/MDCX.md](docs/MDCX.md)。
+
 ## [3.0.0] — 2027-01-01
 
 把 JAV Code Purifier 从 Web/CLI 文件名整理器扩展为「整理 + 可选 MDCx 元数据刮削」的双界面工作台；WebUI 全面改为 Crossbow 风格，新增原生 PyQt5 桌面 GUI。版本号升至 `3.0.0`。

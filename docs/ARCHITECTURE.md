@@ -271,7 +271,7 @@ CREATE INDEX idx_batches_status ON batches(status, id);
 | `test_history.py` | 应用 / 撤销往返、冲突跳过、手动改名、大小写、LIFO、被占用 / 缺失、存档不可撤销、自定义规则、递归；Store 设置 / 规则 / 排序 |
 | `test_api.py` | 令牌、错误令牌、Host 校验、静态资源与穿越、CSP / 安全头、预览 / 应用 / 撤销、409、路径穿越 id、设置、规则、试算、目录浏览 |
 | `test_migrate.py` | 两种历史格式、v1 设置映射、规则合并去重、幂等、覆盖开关、异常目录 |
-| `test_mdcx.py` | `MdcxConfig` 校验；合法 / 非法番号；假 MDCx 包探测；单站 / 多站合并；部分失败与全部失败；任务创建、轮询、取消；缓存写入 / 覆盖；API 端到端刮削流程 |
+| `test_mdcx.py` | `MdcxConfig` 校验；合法 / 非法番号；假 MDCx 包探测；`mdcx-new` 源码自动探测；exe-only 发行目录诊断；单站 / 多站合并；部分失败与全部失败；任务创建、轮询、取消；缓存写入 / 覆盖；API 端到端刮削流程 |
 | `tests/fixtures/fake_mdcx/` | 确定性假 `mdcx.cmd.crawl`（不是上游代码）：按参数生成 JSON、`broken` 站点失败、`FAIL*` 番号失败、`slow` 站点休眠用于超时 / 取消测试 |
 
 Windows 本地运行时测试目录放在仓库下的 `.tmp/`（见 `tests/support.py`），规避 Python 3.12 `tempfile` 在受控令牌下创建的受限 ACL；与产品代码无关。
@@ -291,7 +291,8 @@ Windows 本地运行时测试目录放在仓库下的 `.tmp/`（见 `tests/suppo
 - **硬链接回退**：少数文件系统不支持硬链接时，POSIX 文件走“存在性检查 + rename”；Windows 的 rename 本身不会覆盖。并发外部进程同时创建同名文件属于极小概率竞态。
 - **路径规范化是词法的，不解析符号链接或卷的真实路径**：`normalize_path()` = 展开环境变量 / `~` + `abspath` + `normpath`。这是为了兼容 CloudDrive（115 / 百度网盘 / Google Drive 挂载）等虚拟卷——它们能正常 `scandir`，但 `Path.resolve()` 会抛出 `WinError 1005`（此卷不包含可识别的文件系统）。目录枚举仍基于真实句柄；对暂时未就绪的卷（WinError 21 / 53 / 64 / 1005 / 1231）最多重试 3 次，仍失败时返回可操作的中文提示。
 - **单用户本地工具**：没有账户体系；安全模型建立在“只绑定回环 + 随机会话令牌 + Host 校验 + 不提供 CORS”上。
-- **可选的外部 MDCx**：本应用不实现站点抓取，也不控制 MDCx 的输出稳定性；真实站点能否成功取决于 MDCx、网络与代理。实时刮削没有在真实站点上验证；测试使用确定性假包。MDCx 的 GPLv3 及附加条款与 MIT 本项目相互独立；上游 README 已标注即将归档并指向 Amane。详细契约与限制见 [MDCX.md](MDCX.md)。
+- **可选的外部 MDCx**：本应用不实现站点抓取，也不控制 MDCx 的输出稳定性；真实站点能否成功取决于 MDCx、网络与代理。实时刮削没有在真实站点上验证；测试使用确定性假包。MDCx 的 GPLv3 及附加条款与 MIT 本项目相互独立；当前对接持续维护的 `longyudev/mdcx-new`（旧上游 `sqzw-x/mdcx` 已标注归档）。详细契约与限制见 [MDCX.md](MDCX.md)。
+- **源码版与 exe 发行版不同**：桥接需要包含 `mdcx/cmd/crawl.py` 的源码树与可导入它的 Python 3.13.4+ 环境。`MDCx-*.exe` 是 PyInstaller 窗口程序，只有 GUI 入口；填成源码目录时会被识别为 `exe_only` 并提示。自动探测优先寻找 `mdcx-new`，同时兼容旧的 `mdcx` 目录。
 - **元数据不反写媒体库**：缓存只在本地 SQLite；不生成 NFO、不下载图片、不按元数据改名；需要完整 MDCx 工作流请使用其桌面程序。
 - **两个前端不保证同时长写**：SQLite 短事务可以串行化，但二者是单用户工具；不建议同一时刻在两个界面里并发修改同一批数据。
 - **GUI 是可选依赖**：PyQt5 不随核心安装；`run_gui.cmd` 会探测常见 Python，但仍需要至少一个装有 PyQt5 的解释器。GUI 只支持深 / 浅两档主题，WebUI 额外支持跟随系统。

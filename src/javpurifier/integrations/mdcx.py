@@ -1,11 +1,16 @@
 """Bridge to the optional MDCx metadata engine.
 
-MDCx (https://github.com/sqzw-x/mdcx) is a separate GPLv3 project.  We do not
-copy, vendor or import its source into this MIT project.  Instead we drive its
-own command line crawler as an isolated subprocess and parse the JSON it
-writes.  That keeps MDCx's dependencies (Python 3.13+, Qt, patchright, ...)
-out of this zero-dependency application and allows both projects to keep their
-own licenses.
+MDCx / MDCx-New (https://github.com/longyudev/mdcx-new, a maintained fork of
+https://github.com/sqzw-x/mdcx) is a separate GPLv3 project.  We do not copy,
+vendor or import its source into this MIT project.  Instead we drive its own
+command line crawler as an isolated subprocess and parse the JSON it writes.
+That keeps MDCx's dependencies (Python 3.13.4+, Qt, patchright, ...) out of
+this zero-dependency application and allows both projects to keep their own
+licenses.
+
+The Release ``MDCx-*.exe`` is a windowed PyInstaller build of ``main.py`` and
+has no command-line crawler entry point.  It can be used on its own, but the
+scraping bridge requires a source checkout containing ``mdcx/cmd/crawl.py``.
 
 The integration surface is intentionally small:
 
@@ -38,11 +43,15 @@ from ..paths import friendly_path_error, normalize_path
 
 # Site ids understood by MDCx's Website enum (offer hints in the settings UI).
 KNOWN_SITES: Tuple[str, ...] = (
-    "airav_cc", "airav", "avsex", "avsox", "cableav", "cnmdb", "dmm", "faleno",
-    "fantastica", "fc2", "fc2club", "fc2hub", "fc2ppvdb", "freejavbt", "getchu",
-    "giga", "hdouban", "hscangku", "iqqtv", "jav321", "javbus", "javday", "javdb",
-    "javlibrary", "kin8", "love6", "lulubar", "madouqu", "mdtv", "mgstage", "7mmtv",
-    "mywife", "prestige", "theporndb", "xcity", "dahlia", "getchu_dmm", "official",
+    # Site ids in the maintained longyudev/mdcx-new fork.
+    "airav_cc", "avsex", "avsox", "cableav", "cnmdb", "dmm", "fantastica", "fc2",
+    "fc2hub", "fc2ppvdb", "freejavbt", "getchu", "giga", "hdouban", "hscangku",
+    "iqqtv", "jable", "jav321", "javbus", "javday", "javdb", "javfree",
+    "javlibrary", "kin8", "lulubar", "madou", "madouqu", "mdtv", "mgstage",
+    "7mmtv", "mywife", "theporndb", "xcity", "dahlia", "getchu_dmm", "official",
+    # Older sqzw-x/mdcx checkouts still accept these; they are hints only, not
+    # a whitelist.  The CLI in use ultimately decides which sites exist.
+    "airav", "faleno", "fc2club", "love6", "prestige",
 )
 DEFAULT_SITES: Tuple[str, ...] = ("airav_cc", "javbus")
 
@@ -52,10 +61,10 @@ _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _STATUS_TTL = 20.0
 
 INSTALL_HINTS = [
-    "准备 MDCx 源码，例如：git clone https://github.com/sqzw-x/mdcx.git D:\\tools\\mdcx",
-    "在 MDCx 目录执行 uv sync（需要 Python 3.13+，会自动创建 .venv 并安装抓取依赖）",
-    "在下方填写 MDCx 目录；Python 留空时会自动尝试该目录的 .venv 解释器",
-    "MDCx 为 GPLv3 的独立项目，本应用只通过其命令行调用，不分发其代码",
+    "准备源码版（不是 exe）：git clone https://github.com/longyudev/mdcx-new.git D:\\tools\\mdcx-new",
+    "在源码目录执行 uv sync（MDCx 要求 Python >= 3.13.4，会创建 .venv 并安装抓取依赖）",
+    "填写源码根目录（必须包含 mdcx/cmd/crawl.py）；Python 留空时会自动尝试 .venv",
+    "Release 的 MDCx-*.exe 只有图形界面入口，不能用于本应用的自动刮削；MDCx 是独立 GPLv3 项目，本应用不分发其代码",
 ]
 
 
@@ -184,10 +193,17 @@ class MdcxBridge:
         ]
         root = self.repo_root()
         candidates += [
+            root / "mdcx-new",
+            root / "mdcx",
+            root / "third_party" / "mdcx-new",
             root / "third_party" / "mdcx",
+            root.parent / "mdcx-new",
             root.parent / "mdcx",
+            root.parent / "references" / "mdcx-new",
             root.parent / "references" / "mdcx",
+            Path.cwd() / "mdcx-new",
             Path.cwd() / "mdcx",
+            Path.home() / "mdcx-new",
             Path.home() / "mdcx",
         ]
         seen = set()
@@ -204,6 +220,39 @@ class MdcxBridge:
             seen.add(key)
             if (candidate / "mdcx" / "cmd" / "crawl.py").is_file():
                 return candidate
+        return None
+
+    def _exe_only_home(self) -> Optional[Path]:
+        """Return an explicitly configured folder that looks like an MDCx exe release.
+
+        The PyInstaller Release executable is built from ``main.py`` with
+        ``-w`` and has no CLI entry point.  Pointing the source-directory
+        setting at it therefore cannot work; recognising it lets the status
+        report explain that instead of claiming MDCx was not found.
+        """
+
+        explicit: List[Any] = [
+            self.config.home,
+            os.environ.get("JAVPURIFIER_MDCX_HOME", ""),
+            os.environ.get("MDCX_HOME", ""),
+        ]
+        for raw in explicit:
+            if not raw:
+                continue
+            try:
+                candidate = normalize_path(raw)
+            except (OSError, ValueError):
+                continue
+            try:
+                if not candidate.is_dir():
+                    continue
+                if (candidate / "mdcx" / "cmd" / "crawl.py").is_file():
+                    continue
+                for entry in candidate.iterdir():
+                    if entry.is_file() and entry.suffix.lower() == ".exe" and "mdcx" in entry.name.lower():
+                        return candidate
+            except OSError:
+                continue
         return None
 
     def _python_candidates(self, home: Path) -> List[List[str]]:
@@ -268,6 +317,7 @@ class MdcxBridge:
             "sites": list(self.config.sites),
             "config": self.config.to_dict(),
             "error": error,
+            "exe_only": False,
             "issues": issues,
             "hints": list(INSTALL_HINTS),
             "known_sites": list(KNOWN_SITES),
@@ -279,11 +329,23 @@ class MdcxBridge:
         if not force and self._status_cache is not None and now - self._status_cache[0] < _STATUS_TTL:
             return copy.deepcopy(self._status_cache[1])
 
+        exe_home = self._exe_only_home()
+        if exe_home is not None:
+            result = self._unavailable(
+                exe_home,
+                f"检测到 MDCx 的 exe 发行版（{exe_home}），但该目录不包含源码入口 mdcx/cmd/crawl.py，"
+                "不能作为本应用的自动刮削引擎。请改用源码版（填写源码根目录），或继续单独运行这个 exe。",
+                [],
+            )
+            result["exe_only"] = True
+            self._status_cache = (now, result)
+            return copy.deepcopy(result)
+
         home = self.resolve_home()
         if home is None:
             result = self._unavailable(
                 None,
-                "未找到 MDCx 目录。请先安装 MDCx，或在设置中填写 MDCx 源码目录。",
+                "未找到 MDCx 源码目录。请准备源码版（不是 exe），或填写包含 mdcx/cmd/crawl.py 的源码根目录。",
                 [],
             )
             self._status_cache = (now, result)
@@ -320,8 +382,8 @@ class MdcxBridge:
                 version = match.group(2)
                 try:
                     parts = tuple(int(p) for p in version.split(".")[:3])
-                    if parts < (3, 13):
-                        issues.append(f"当前 Python {version} 低于 MDCx 官方要求的 3.13；若抓取异常请升级。")
+                    if parts < (3, 13, 4):
+                        issues.append(f"当前 Python {version} 低于 MDCx 官方要求的 3.13.4；若抓取异常请升级。")
                 except ValueError:
                     pass
                 result = {
@@ -332,6 +394,7 @@ class MdcxBridge:
                     "sites": list(self.config.sites),
                     "config": self.config.to_dict(),
                     "error": "",
+                    "exe_only": False,
                     "issues": issues,
                     "hints": [],
                     "known_sites": list(KNOWN_SITES),
@@ -348,7 +411,7 @@ class MdcxBridge:
                 reason = stderr or stdout or f"退出码 {process.returncode}"
             issues.append(f"{label}（Python {self._guess_version(tokens, home)}）: {reason[:260]}")
 
-        message = "找到了 MDCx 目录，但没有可用的 Python 环境能导入 mdcx.cmd.crawl。"
+        message = "找到了 MDCx 源码目录，但没有可用的 Python 环境能导入 mdcx.cmd.crawl。"
         if home is not None and not self._has_venv(home):
             message += "该目录尚未检测到 .venv；请先在 MDCx 目录执行 uv sync。"
         result = self._unavailable(home, message, issues)

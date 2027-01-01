@@ -5,9 +5,9 @@
 ## 1. 定位与许可证边界
 
 - 本项目（JAV Code Purifier）使用 **MIT** 许可。
-- [MDCx](https://github.com/sqzw-x/mdcx) 是独立项目，采用 **GPLv3 以及额外条款**。其 README 列出的额外条款包括仅供学习与技术交流、禁止商业用途、请勿在公共社交平台宣传、遵守当地法律法规、使用后果由使用者承担等；具体以其仓库的最新 `README.md` / `LICENSE` 为准。
+- [MDCx-New](https://github.com/longyudev/mdcx-new) 是独立项目，采用 **GPLv3 以及额外条款**（它基于 `sqzw-x/mdcx`，当前持续维护）。其 README 列出的额外条款包括仅供学习与技术交流、禁止商业用途、请勿在公共社交平台宣传、遵守当地法律法规、使用后果由使用者承担等；具体以其仓库的最新 `README.md` / `LICENSE` 为准。
 - 因此本项目**不复制、不修改、不 vendoring、不 import、不链接** MDCx 源码，也不分发它的二进制或依赖。所有 MDCx 功能都通过用户自行安装的外部程序完成：本应用以子进程方式调用它的命令行，读取它写出的 JSON。两者在进程、依赖环境与许可证上相互独立。
-- MDCx 上游 README 目前标注了即将归档并指向 Amane。本集成仍按要求对接现有 MDCx 的命令行接口；上游接口变化、归档或站点不可用都可能影响实时刮削。**不要**把本项目当作 MDCx 的替代品或再分发渠道。
+- 旧上游 `sqzw-x/mdcx` 的 README 已标注即将归档并指向 Amane；这里对接的是继续维护的 `longyudev/mdcx-new` 分支。其命令行接口若有变化，或站点不可用，仍可能影响实时刮削。**不要**把本项目当作 MDCx 的替代品或再分发渠道。
 - 只有用户明确发起刮削时，MDCx 子进程才会访问其配置的来源站点。Web/CLI 核心自身不发起这些网络请求。
 
 > 测试/CI 中使用的 `tests/fixtures/fake_mdcx/` 是仅供测试的确定性假包，不是 MDCx 的源码或可用的刮削引擎。它不访问网络、不包含任何真实抓取逻辑。
@@ -16,30 +16,49 @@
 
 ### 2.1 外部安装
 
-MDCx 需要自己的 Python 环境。当前 MDCx 的 `pyproject.toml` 要求 **Python >= 3.13.4**；请先阅读其仓库中的安装说明。典型的源码方式：
+**本应用的自动刮削需要源码版，不是 Release 的 exe。** MDCx 需要自己的 Python 环境；当前 `longyudev/mdcx-new` 的 `pyproject.toml` 要求 **Python >= 3.13.4**。请先阅读其仓库中的安装说明。典型的源码方式：
 
 ```bash
-git clone https://github.com/sqzw-x/mdcx.git D:\tools\mdcx
-cd /d D:\tools\mdcx
+git clone https://github.com/longyudev/mdcx-new.git D:\tools\mdcx-new
+cd /d D:\tools\mdcx-new
 uv sync
 ```
 
-- 本应用需要 MDCx 目录中存在 `mdcx/cmd/crawl.py`，并且可用环境能 `import mdcx.cmd.crawl` 且暴露 `app`。
-- “启动 MDCx 桌面版”还要求 MDCx 目录中存在 `main.py`。
+- 本应用需要**源码根目录**中存在 `mdcx/cmd/crawl.py` 与 `main.py`，并且可用环境能 `import mdcx.cmd.crawl` 且暴露 `app`。设置里应填写包含 `main.py` 和 `mdcx/` 子目录的那个根目录（例如 `D:\tools\mdcx-new`），不是 `mdcx/cmd/crawl.py` 文件本身，也不是它的父目录。
+- “启动 MDCx 桌面版”使用源码根目录中的 `main.py` 与该 Python 环境。
 - MDCx 自己的配置、站点凭据、下载目录与浏览器缓存保留在 MDCx 的目录 / 用户配置中；本应用不读取也不修改这些文件，只保存“MDCx 目录、Python、站点列表、代理、超时、重试”这些桥接设置。
+
+#### 为什么 Release 的 exe 不行
+
+`mdcx-new` 的 Windows Release 是 PyInstaller 以 `-w main.py` 打包的窗口程序，入口只有 `main.py` 的 Qt 界面。它不包含可直接执行的 `mdcx.cmd.crawl` 命令行入口，也不带可供本应用使用的 `mdcx/cmd/crawl.py` 源码树。因此：
+
+- **不要把 exe 所在目录填成「MDCx 源码目录」**。例如一个典型的 Release 下载目录只有：
+
+  ```text
+  MDCx-<版本>-windows-x86_64.exe
+  MDCx.config
+  config.json
+  userdata/
+  Log/
+  ```
+
+  它没有 `mdcx/cmd/crawl.py`，不能作为自动刮削引擎。
+- 填写该目录时，本应用会返回 `available: false`、`exe_only: true`，并在 `error` 中明确提示“检测到 MDCx 的 exe 发行版……不包含源码入口”，同时给出源码版安装提示；这不是路径层级问题，而是该发行方式没有 CLI。
+- 这个 exe 仍可单独双击运行，使用 MDCx 自己的完整图形界面（刮削、NFO、图片、重命名等）。本应用不会把它复制、解包或改造为命令行工具。
+- 如果希望在本应用里自动刮削：按上面的源码方式安装，并在设置中填写源码根目录。`uv sync` 会创建 `.venv`，Python 字段留空时应用会自动尝试它。
 
 ### 2.2 本应用中的配置项（`MdcxConfig`）
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `home` | 空 | MDCx 源码 / 发布目录；留空时按探测候选查找 |
+| `home` | 空 | MDCx **源码根目录**（必须能通过 `mdcx/cmd/crawl.py` 检测；exe 发行目录会被单独标记）；留空时按探测候选查找 |
 | `python` | 空 | Python 解释器路径或命令；留空时自动尝试 MDCx 的 `.venv`、当前解释器、`python`、`python3`、`py -3.13`、`py -3` |
 | `sites` | `["airav_cc", "javbus"]` | 站点 id 列表；支持逗号 / 中文逗号 / 空白 / 分号分隔的文本输入，去重并保留顺序，最多 8 个 |
 | `proxy` | 空 | 可选，原样作为 MDCx 的 `--proxy` 参数传入 |
 | `timeout` | 20 | 单站请求超时（秒），范围 5–120 |
 | `retries` | 1 | 重试次数，范围 0–3 |
 
-站点 id 必须匹配 `^[a-z0-9_]{2,24}$`。内置提示列表覆盖 MDCx `Website` 枚举中的常见站点，包括 `airav_cc`、`airav`、`avsex`、`avsox`、`cableav`、`cnmdb`、`dmm`、`faleno`、`fantastica`、`fc2`、`fc2club`、`fc2hub`、`fc2ppvdb`、`freejavbt`、`getchu`、`giga`、`hdouban`、`hscangku`、`iqqtv`、`jav321`、`javbus`、`javday`、`javdb`、`javlibrary`、`kin8`、`love6`、`lulubar`、`madouqu`、`mdtv`、`mgstage`、`7mmtv`、`mywife`、`prestige`、`theporndb`、`xcity`、`dahlia`、`getchu_dmm`、`official`。实际能访问哪些站点取决于 MDCx 的版本、站点状态和网络。
+站点 id 必须匹配 `^[a-z0-9_]{2,24}$`。内置提示列表覆盖 `longyudev/mdcx-new` 当前的 `Website` 枚举，并保留旧 `sqzw-x/mdcx` 的一些站点：`airav_cc`、`avsex`、`avsox`、`cableav`、`cnmdb`、`dmm`、`fantastica`、`fc2`、`fc2hub`、`fc2ppvdb`、`freejavbt`、`getchu`、`giga`、`hdouban`、`hscangku`、`iqqtv`、`jable`、`jav321`、`javbus`、`javday`、`javdb`、`javfree`、`javlibrary`、`kin8`、`lulubar`、`madou`、`madouqu`、`mdtv`、`mgstage`、`7mmtv`、`mywife`、`theporndb`、`xcity`、`dahlia`、`getchu_dmm`、`official`，以及旧版的 `airav`、`faleno`、`fc2club`、`love6`、`prestige`。实际能访问哪些站点取决于所用 MDCx 版本、站点状态和网络；例如 `mdcx-new` 新增了 `jable`、`javfree`、`madou`，同时移除了部分旧站点。
 
 ### 2.3 自动探测顺序
 
@@ -48,11 +67,12 @@ uv sync
 1. 设置中的 `mdcx.home`
 2. 环境变量 `JAVPURIFIER_MDCX_HOME`
 3. 环境变量 `MDCX_HOME`
-4. `<项目根>/third_party/mdcx`
-5. `<项目根>/../mdcx`
-6. `<项目根>/../references/mdcx`
-7. `<当前工作目录>/mdcx`
-8. `~/mdcx`
+4. `<项目根>/mdcx-new` 与 `<项目根>/mdcx`
+5. `<项目根>/third_party/mdcx-new` 与 `<项目根>/third_party/mdcx`
+6. `<项目根>/../mdcx-new` 与 `<项目根>/../mdcx`
+7. `<项目根>/../references/mdcx-new` 与 `<项目根>/../references/mdcx`
+8. `<当前工作目录>/mdcx-new` 与 `<当前工作目录>/mdcx`
+9. `~/mdcx-new` 与 `~/mdcx`
 
 **Python**（依次尝试；第一个能通过探测的生效）：
 
@@ -61,7 +81,7 @@ uv sync
 3. 当前应用进程的 Python（`sys.executable`）
 4. `python`、`python3`、`py -3.13`、`py -3`
 
-探测通过 `-c` 运行一段小脚本，尝试导入 `mdcx.cmd.crawl` 并检查 `app` 属性；成功时输出解释器版本。探测结果缓存 **20 秒**；在设置页点击“保存并检测”或“重新检测”会强制刷新，并重建刮削服务使用的 bridge。低于 3.13 的可用 Python 会保留“低于官方要求”的诊断提示，但不会被自动判定为不可用。
+探测通过 `-c` 运行一段小脚本，尝试导入 `mdcx.cmd.crawl` 并检查 `app` 属性；成功时输出解释器版本。探测结果缓存 **20 秒**；在设置页点击“保存并检测”或“重新检测”会强制刷新，并重建刮削服务使用的 bridge。低于 3.13.4 的可用 Python 会保留“低于官方要求”的诊断提示，但不会被自动判定为不可用。若设置 / 环境明确指向一个含 `MDCx*.exe` 但不含 `mdcx/cmd/crawl.py` 的目录，应用会在自动探测其他源码目录**之前**先返回 `available: false`、`exe_only: true`，并解释需要源码版。
 
 ## 3. 命令行契约
 
@@ -180,14 +200,15 @@ MDCx 不可用 / 引擎错误时，`POST /api/scrape` 返回 409 与结构化错
 已验证（本仓库的自动化测试）：
 
 - `MdcxConfig` 的默认值、裁剪、站点分隔、去重、范围、代码 / 站点正则。
+- 源码目录自动探测（`mdcx-new` 优先）、exe-only 发行目录识别与专门的诊断信息；站点提示包含 `mdcx-new` 新增的 `jable`、`javfree`、`madou`。
 - 使用确定性假 MDCx 包的真实子进程路径：成功、单站失败、所有站失败、`--proxy` / `--timeout` / `--retry` 传递、任务创建 / 轮询 / 取消、缓存写入与覆盖。
 - Web API：配置保存、引擎检测、刮削任务全流程、缓存读取、离线 / 不可用状态与参数校验。
 - GUI（离屏冒烟，需要 PyQt5）：引擎探测、页面渲染、从预览填入番号、真实假 MDCx 刮削、缓存刷新、设置保存与重新检测、主题切换、应用重命名与撤销。
 
 **未验证 / 取决于环境：**
 
-- 真实站点的实时抓取。当前开发环境没有安装 MDCx 所需的完整 Python 3.13.4+ 依赖，也没有对真实来源站点做抓取验证；因此不能保证某个站点在某个时间点可用。
-- MDCx 上游接口的向后兼容性。桥接按 `mdcx.cmd.crawl` 的参数和 JSON 字段约定调用；若上游改动参数或输出格式，需要同步调整 `integrations/mdcx.py` 与假包测试夹具。
+- 真实站点的实时抓取。已对照 `longyudev/mdcx-new` 当前（2026-07-27，`4bea3e3`）的 `mdcx/cmd/crawl.py` 确认 `--site / --number / --output / --timeout / --retry / --proxy` 参数仍匹配；但当前开发环境没有安装 MDCx 所需的完整 Python 3.13.4+ 依赖，也没有对真实来源站点做抓取验证，因此不能保证某个站点在某个时间点可用。
+- MDCx 上游接口的向后兼容性。桥接按 `mdcx.cmd.crawl` 的参数和 JSON 字段约定调用；若 `mdcx-new` 以后改动参数或输出格式，需要同步调整 `integrations/mdcx.py` 与假包测试夹具。
 - 站点访问可能受地区、代理、登录 / Cookie、Cloudflare、成人内容站点政策等影响；这类失败会在任务中按番号 / 站点报告，不会崩溃或阻塞其他番号。
 - CLI `scrape` 同步逐番号执行，未使用 Web/GUI 的 30 条任务上限与后台任务表；大量番号建议使用 Web/GUI 或自行分批。
 - 元数据只缓存标题 / 演员 / 发行等文本和图片 URL；不下载图片，不生成 NFO，不改写媒体文件，不根据元数据自动重命名。需要完整 MDCx 工作流时请使用 MDCx 自身。

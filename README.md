@@ -2,7 +2,7 @@
 
 > 本地优先的番号文件名整理器，加上可选的 MDCx 元数据刮削。一套后端，两个界面：**WebUI** 与 **原生 PyQt5 桌面 GUI**。
 
-**v3.0.0** 在 v2「零依赖、可撤销的番号整理器」之上，接入 [sqzw-x/mdcx](https://github.com/sqzw-x/mdcx) 的命令行抓取器，用来按番号取回标题、演员、发行与简介并缓存到本地；视觉语言整体改为参考 [Crossbow](https://github.com/richard-zhang1019/crossbow) 的 Crossbow 风格。默认仍不上传文件名、不删除文件、不修改媒体内容；重命名始终先预览，每一批都可整批撤销。
+**v3.0.0** 在 v2「零依赖、可撤销的番号整理器」之上，接入持续维护的 [longyudev/mdcx-new](https://github.com/longyudev/mdcx-new)（`sqzw-x/mdcx` 的维护分支）命令行抓取器，用来按番号取回标题、演员、发行与简介并缓存到本地；视觉语言整体改为参考 [Crossbow](https://github.com/richard-zhang1019/crossbow) 的 Crossbow 风格。默认仍不上传文件名、不删除文件、不修改媒体内容；重命名始终先预览，每一批都可整批撤销。
 
 ![WebUI 概览（深色）](docs/screenshots/web-overview-dark.png)
 
@@ -24,7 +24,7 @@
 - **可撤销历史**：每一批重命名写入本地 SQLite，记录目录、时间与逐条路径；只允许撤销最新未撤销批次，部分失败可重试；旧版导入的历史仅存档。
 - **规则可控**：4 个内置开关（清理下载前缀、移除 hhb、数字补零、清理括号与装饰）+ 有序自定义规则（前缀 / 后缀 / 替换）+ 规则试算。
 - **番号元数据**：在 WebUI「刮削」页或桌面 GUI「刮削」页输入番号（每行一个或用逗号分隔），最多 30 个一批；后台任务逐个查询，完成后按番号写入本地 `metadata_cache`，离线也能查看。
-- **MDCx 引擎设置**：源码目录、Python 解释器（可留空自动探测）、站点、代理、单站超时、重试次数；保存后立即检测，并显示可操作的诊断信息。支持 `airav_cc`、`javbus`、`jav321`、`javdb` 等 MDCx 站点（最多 8 个）。
+- **MDCx 引擎设置**：源码目录、Python 解释器（可留空自动探测）、站点、代理、单站超时、重试次数；保存后立即检测，并显示可操作的诊断信息。支持 `airav_cc`、`javbus`、`jav321`、`javdb` 等 MDCx 站点，`mdcx-new` 还提供 `jable`、`javfree`、`madou`（每个任务最多使用 8 个站点）。
 - **Crossbow 风格界面**：WebUI 含概览、整理、刮削、历史、规则、设置；GUI 含同样的六个页面。WebUI 支持浅色 / 深色 / 跟随系统；GUI 支持深色 / 浅色并记住选择。
 - **零依赖核心**：WebUI、CLI、整理与刮削桥接只需要 Python 3.9+ 标准库。桌面 GUI 是可选依赖，需要 PyQt5。
 - **隐私与安全边界**：本地服务只监听回环地址，`/api/*` 需要会话令牌并校验 Host，静态资源限定在包内；只有你主动发起刮削时，外部 MDCx 子进程才会访问所配置的站点。
@@ -105,27 +105,37 @@ javpurifier gui                         # 原生桌面 GUI
 
 ## MDCx 引擎接入
 
-MDCx 是**可选**的外部元数据引擎。本项目不包含它的源码，也不需要把它的依赖装进本项目的 Python 环境；只需要本机有一个可用的 MDCx 安装，并在「设置 → MDCx 集成」中告诉本应用它在哪里。
+MDCx 是**可选**的外部元数据引擎。本项目不包含它的源码，也不需要把它的依赖装进本项目的 Python 环境；只需要本机有一个可用的 **MDCx 源码版**，并在「设置 → MDCx 集成」中告诉本应用它在哪里。
 
 ### 1. 安装 MDCx（在它自己的目录中）
 
-MDCx 上游要求见其仓库；当前源码的 `pyproject.toml` 要求 **Python >= 3.13.4**。一种典型的源码安装方式是：
+> **重要：本应用的自动刮削需要源码版，不是 Release 的 exe。**
+> `mdcx-new` 的 Release 安装包（`MDCx-*.exe`）是用 PyInstaller `-w main.py` 构建的纯图形界面程序，里面没有 `mdcx.cmd.crawl` 命令行入口，也没有 `mdcx/cmd/crawl.py` 源码文件。把 exe 所在目录填到「MDCx 源码目录」会被本应用识别为“exe 发行版”并提示无法用于自动刮削；这个 exe 仍可以单独运行，使用 MDCx 自己的完整界面。
+
+维护分支要求见其仓库；当前源码的 `pyproject.toml` 要求 **Python >= 3.13.4**。一种典型的源码安装方式是：
 
 ```bash
-git clone https://github.com/sqzw-x/mdcx.git D:\tools\mdcx
-cd /d D:\tools\mdcx
+git clone https://github.com/longyudev/mdcx-new.git D:\tools\mdcx-new
+cd /d D:\tools\mdcx-new
 uv sync
 ```
 
-具体步骤、浏览器依赖与站点配置请以 [MDCx 上游 README](https://github.com/sqzw-x/mdcx) 为准。上游 README 目前已标注仓库即将归档并指向 Amane；本项目仍按要求对接现有的 MDCx 命令行接口。
+具体步骤、浏览器依赖与站点配置请以 [MDCx-New README](https://github.com/longyudev/mdcx-new) 为准。旧的 `sqzw-x/mdcx` 仓库已标注即将归档并指向 Amane；这里对接的是继续维护的 `longyudev/mdcx-new` 分支，两者都使用 GPLv3 及额外使用约束。
 
 ### 2. 在本应用中配置并检测
 
 1. 打开 WebUI 或桌面 GUI 的「设置」→「MDCx 集成」。
-2. 填写 MDCx 源码目录（例如 `D:\tools\mdcx`）。
-3. Python 解释器可留空：应用会优先尝试该目录下的 `.venv`，再尝试当前 Python / 系统 Python。也可以直接指定 `D:\tools\mdcx\.venv\Scripts\python.exe`。
+2. 填写 **MDCx 源码根目录**（例如 `D:\tools\mdcx-new`）。该目录应直接包含 `mdcx\cmd\crawl.py` 与 `main.py`，不是 `mdcx\cmd\crawl.py` 本身，也不是 exe 所在目录。
+3. Python 解释器可留空：应用会优先尝试该目录下的 `.venv`，再尝试当前 Python / 系统 Python。也可以直接指定 `D:\tools\mdcx-new\.venv\Scripts\python.exe`。
 4. 填写站点（逗号分隔，例如 `airav_cc, javbus`）、可选代理、单站超时和重试次数。
 5. 点击 **保存并检测**；看到「已就绪」后即可到「刮削」页使用。
+
+PowerShell 下可以先确认目录填法是否正确：
+
+```powershell
+Test-Path "D:\tools\mdcx-new\mdcx\cmd\crawl.py"       # 应为 True
+Test-Path "D:\tools\mdcx-new\.venv\Scripts\python.exe" # 执行 uv sync 后应为 True
+```
 
 命令行也可以检测：
 
@@ -235,7 +245,7 @@ src/javpurifier/
 │  ├─ app.py             PyQt5 主窗口与六个页面
 │  └─ theme.py           Crossbow 风格色板 / QSS / 字体加载
 ├─ __main__.py           CLI（serve / gui / plan / apply / undo / history / migrate / mdcx-status / scrape）
-tests/                   单元、API、迁移、MDCx 桥接与假 MDCx 端到端测试（96 项）
+tests/                   单元、API、迁移、MDCx 桥接与假 MDCx 端到端测试（98 项）
 tests/fixtures/fake_mdcx/ 测试与 GUI 冒烟使用的确定性假 MDCx 包
 scripts/                 check_views.mjs（视图冒烟）与 check_gui.py（PyQt5 离屏冒烟 / 截图）
 docs/                    架构、规则、迁移、MDCx、发布说明与截图
@@ -252,7 +262,7 @@ legacy/v1/               原始 v1 脚本（归档，不参与运行）
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-当前包含 **96 项**测试，覆盖规则幂等性与边界、冲突 / 重复 / 手动覆盖、大小写重命名、历史与后进先出撤销、HTTP 令牌 / Host / 路径穿越 / CSP、两种旧版历史导入，以及 MDCx 配置校验、假 MDCx 子进程、刮削任务、取消、元数据缓存和 API 流程。测试使用仓库中的确定性假 MDCx 包，不会访问真实站点。
+当前包含 **98 项**测试，覆盖规则幂等性与边界、冲突 / 重复 / 手动覆盖、大小写重命名、历史与后进先出撤销、HTTP 令牌 / Host / 路径穿越 / CSP、两种旧版历史导入，以及 MDCx 配置校验、假 MDCx 子进程、刮削任务、取消、元数据缓存和 API 流程。测试使用仓库中的确定性假 MDCx 包，不会访问真实站点。
 
 前端纯视图冒烟（需要 Node.js 18+）：
 
@@ -278,7 +288,7 @@ python scripts/check_gui.py --work .tmp/gui-smoke
 
 JAV Code Purifier × MDCx v3 is a local-first Japanese video product-code file organizer with optional MDCx metadata scraping. It ships two front ends over one backend: a zero-build web UI (`python run.py`) and an optional native PyQt5 desktop client (`python run.py gui`, requires PyQt5). The web/CLI core uses only the Python 3.9+ standard library. Renaming is preview-first, conflict-checked, recorded in SQLite and undoable in strict LIFO order.
 
-MDCx is an optional external GPLv3 project and is **not** bundled or linked: the app invokes its own command-line crawler as a subprocess, normalizes the returned JSON, and caches metadata locally by code. If you need the full MDCx media-library workflow, install MDCx separately and configure it under Settings → MDCx; the app can also launch its desktop workbench. See [docs/MDCX.md](docs/MDCX.md) for the contract and licensing notes, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design details, and [docs/RULES.md](docs/RULES.md) for renaming rules. Test suite: 96 standard-library tests plus an optional PyQt5 offscreen smoke script.
+MDCx is an optional external GPLv3 project ([longyudev/mdcx-new](https://github.com/longyudev/mdcx-new), a maintained fork of `sqzw-x/mdcx`) and is **not** bundled or linked: the app invokes its own command-line crawler as a subprocess, normalizes the returned JSON, and caches metadata locally by code. The Release `.exe` is a GUI-only PyInstaller build and cannot be used as the CLI bridge; configure a source checkout with a Python 3.13.4+ environment containing `mdcx/cmd/crawl.py`. If you need the full MDCx media-library workflow, run MDCx itself; the app can also launch its desktop workbench from a source checkout. See [docs/MDCX.md](docs/MDCX.md) for the contract and licensing notes, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design details, and [docs/RULES.md](docs/RULES.md) for renaming rules. Test suite: 98 standard-library tests plus an optional PyQt5 offscreen smoke script.
 
 ## License
 

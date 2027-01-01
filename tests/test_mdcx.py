@@ -57,7 +57,8 @@ class MdcxConfigTests(unittest.TestCase):
         self.assertEqual(config.timeout, 20)
         config = MdcxConfig.from_dict({"sites": []})
         self.assertEqual(config.sites, list(DEFAULT_SITES))
-        self.assertIn("airav_cc", KNOWN_SITES)
+        for site in ("airav_cc", "jable", "javfree", "madou", "airav", "faleno"):
+            self.assertIn(site, KNOWN_SITES)
 
 
 class MdcxBridgeTests(unittest.TestCase):
@@ -89,6 +90,33 @@ class MdcxBridgeTests(unittest.TestCase):
         self.assertFalse(status["available"])
         self.assertIn("MDCx", status["error"])
         self.assertTrue(status["hints"])
+
+    def test_status_detects_exe_only_release(self):
+        ws = self.ws.path
+        folder = ws / "mdcx-exe"
+        folder.mkdir()
+        (folder / "MDCx-22026072703-windows-x86_64.exe").write_bytes(b"MZ")
+        (folder / "MDCx.config").write_text("", encoding="utf-8")
+        bridge = MdcxBridge(make_config(home=str(folder), python=""), data_dir=ws / "tmp")
+        status = bridge.status(force=True)
+        self.assertFalse(status["available"])
+        self.assertTrue(status["exe_only"])
+        self.assertEqual(status["home"], str(folder))
+        self.assertIn("exe", status["error"])
+        self.assertIn("crawl.py", status["error"])
+        self.assertTrue(any("mdcx-new" in hint for hint in status["hints"]))
+
+    def test_resolve_home_auto_detects_mdcx_new_checkout(self):
+        ws = self.ws.path
+        home = ws / "mdcx-new"
+        (home / "mdcx" / "cmd").mkdir(parents=True)
+        (home / "mdcx" / "cmd" / "crawl.py").write_text("", encoding="utf-8")
+        bridge = MdcxBridge(make_config(home=""), data_dir=ws / "tmp")
+        with mock.patch.object(bridge, "repo_root", return_value=ws), mock.patch.dict(
+            os.environ, {"JAVPURIFIER_MDCX_HOME": "", "MDCX_HOME": ""}, clear=False
+        ):
+            resolved = bridge.resolve_home()
+        self.assertEqual(resolved, home)
 
     def test_search_merges_multiple_sites(self):
         outcome = self.bridge.search("ssis-123", ["airav_cc", "javbus"])

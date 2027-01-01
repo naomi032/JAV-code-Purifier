@@ -1016,7 +1016,7 @@ function mdcxSettingsPanel(state) {
         ${badge}
       </div>
       <div class="form-grid">
-        <div class="field field-wide"><label for="mdcx-home">MDCx 源码目录</label><input id="mdcx-home" class="input mono" data-input="mdcx-home" value="${esc(form.home)}" placeholder="例如：D:\\tools\\mdcx（包含 mdcx 包与 main.py）" autocomplete="off" spellcheck="false"></div>
+    <div class="field field-wide"><label for="mdcx-home">MDCx 源码目录</label><input id="mdcx-home" class="input mono" data-input="mdcx-home" value="${esc(form.home)}" placeholder="例如：D:\\tools\\mdcx-new（须包含 mdcx\\cmd\\crawl.py，不是 exe 目录）" autocomplete="off" spellcheck="false"></div>
         <div class="field field-wide"><label for="mdcx-python">Python 解释器（可留空自动探测 .venv）</label><input id="mdcx-python" class="input mono" data-input="mdcx-python" value="${esc(form.python)}" placeholder="例如：D:\\tools\\mdcx\\.venv\\Scripts\\python.exe" autocomplete="off" spellcheck="false"></div>
         <div class="field"><label for="mdcx-sites">抓取站点（逗号分隔）</label><input id="mdcx-sites" class="input mono" data-input="mdcx-sites" value="${esc(form.sites)}" placeholder="airav_cc, javbus" autocomplete="off" spellcheck="false"></div>
         <div class="field"><label for="mdcx-proxy">代理（可选）</label><input id="mdcx-proxy" class="input mono" data-input="mdcx-proxy" value="${esc(form.proxy)}" placeholder="http://127.0.0.1:7890" autocomplete="off" spellcheck="false"></div>
@@ -1100,7 +1100,7 @@ function renderSettings(state) {
         <p class="muted-text">整理、历史、规则与缓存全部在本机完成；只有你主动发起刮削时，MDCx 才会访问所配置的站点。</p>
         <div class="panel-actions">
           <a class="btn btn-ghost btn-sm" href="https://github.com/naomi032/JAV-code-Purifier" target="_blank" rel="noopener noreferrer">${icon('external', 13)} 本项目仓库</a>
-          <a class="btn btn-ghost btn-sm" href="https://github.com/sqzw-x/mdcx" target="_blank" rel="noopener noreferrer">${icon('external', 13)} MDCx 上游</a>
+        <a class="btn btn-ghost btn-sm" href="https://github.com/longyudev/mdcx-new" target="_blank" rel="noopener noreferrer">${icon('external', 13)} MDCx 上游</a>
         </div>
       </section>
     </div>`;

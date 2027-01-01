@@ -75,6 +75,7 @@ class ScrapeService:
                 "sites": MdcxConfig.from_dict(self.store.get_setting("mdcx", {})).sites,
                 "config": MdcxConfig.from_dict(self.store.get_setting("mdcx", {})).to_dict(),
                 "error": f"检测 MDCx 时出错：{error}",
+                "exe_only": False,
                 "issues": [],
                 "hints": [],
                 "known_sites": [],
