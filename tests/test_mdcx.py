@@ -156,6 +156,17 @@ class MdcxBridgeTests(unittest.TestCase):
         leftovers = list((self.ws.path / "tmp" / "scrape-tmp").glob("job-*"))
         self.assertEqual(leftovers, [])
 
+    def test_search_honors_temp_override_for_work_files(self):
+        ws = self.ws.path
+        data_dir = ws / "data"
+        override = ws / "override"
+        bridge = MdcxBridge(make_config(), data_dir=data_dir)
+        with mock.patch.dict(os.environ, {"JAVPURIFIER_MDCX_TMPDIR": str(override)}, clear=False):
+            outcome = bridge.search("SSIS-123", ["airav_cc"])
+        self.assertTrue(outcome["ok"], outcome)
+        self.assertTrue((override / "scrape-tmp").is_dir())
+        self.assertFalse((data_dir / "scrape-tmp").exists())
+
     def test_search_partial_failure_still_succeeds(self):
         outcome = self.bridge.search("ABP-001", ["broken", "airav_cc"])
         self.assertTrue(outcome["ok"])

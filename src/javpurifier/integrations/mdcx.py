@@ -295,13 +295,10 @@ class MdcxBridge:
         # Give MDCx a dedicated, plainly-created writable temp directory under
         # our data directory instead.  Do not use tempfile.mkdtemp here: on
         # Windows it may install an ACL that the child process cannot write.
-        override = str(env.get("JAVPURIFIER_MDCX_TMPDIR") or "").strip()
+        override = self._temp_override()
         temp_dir: Optional[Path] = None
-        if override:
-            try:
-                temp_dir = normalize_path(override)
-            except (OSError, ValueError):
-                temp_dir = None
+        if override is not None:
+            temp_dir = override
         elif self.data_dir is not None:
             temp_dir = Path(self.data_dir) / "mdcx-tmp"
         if temp_dir is not None:
@@ -315,6 +312,22 @@ class MdcxBridge:
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
         return env
+
+    def _temp_override(self) -> Optional[Path]:
+        """A user-selected writable root for MDCx temp files and work outputs.
+
+        This is mainly for sandboxed service runtimes where the default user
+        TEMP and even AppData child writes are restricted.  In a normal
+        desktop launch it is unset and the app data directory is used.
+        """
+
+        raw = os.environ.get("JAVPURIFIER_MDCX_TMPDIR", "").strip()
+        if not raw:
+            return None
+        try:
+            return normalize_path(raw)
+        except (OSError, ValueError):
+            return None
 
     def _run(self, tokens: Sequence[str], timeout: float, home: Path) -> subprocess.CompletedProcess:
         kwargs: Dict[str, Any] = {}
@@ -594,7 +607,11 @@ class MdcxBridge:
         if not tokens:
             raise MdcxUnavailable("未找到可用的 MDCx Python 解释器")
 
-        base = self.data_dir or (Path(tempfile.gettempdir()) / "javpurifier-mdcx")
+        base = (
+            self._temp_override()
+            or self.data_dir
+            or (Path(tempfile.gettempdir()) / "javpurifier-mdcx")
+        )
         temp_root = Path(base) / "scrape-tmp"
         temp_root.mkdir(parents=True, exist_ok=True)
         # Do not use tempfile.mkdtemp here: on Windows Python 3.12 it creates a
