@@ -125,6 +125,25 @@ class PlannerTests(unittest.TestCase):
         plan = build_plan(self.root)
         self.assertEqual([row.name for row in plan.rows], ["ABP001.mp4"])
 
+    def test_recursive_scan_also_skips_system_file_names(self):
+        # The root scan has always ignored Thumbs.db / desktop.ini; recursive
+        # scans must apply the same filter in nested directories, including on
+        # platforms where those files do not carry Windows attributes.
+        self.touch("Thumbs.db")
+        self.touch("ABP001.mp4")
+        self.touch("sub/desktop.ini")
+        self.touch("sub/deeper/Thumbs.db")
+        self.touch("sub/deeper/SSIS00123.mp4")
+
+        plan = build_plan(self.root, recursive=True)
+        self.assertEqual(
+            {row.id for row in plan.rows},
+            {"ABP001.mp4", "sub/deeper/SSIS00123.mp4"},
+        )
+
+        folders = build_plan(self.root, Scope.FOLDERS)
+        self.assertEqual([row.name for row in folders.rows], ["sub"])
+
     @unittest.skipUnless(os.name == "nt", "Windows file attributes")
     def test_windows_hidden_and_system_entries_are_skipped(self):
         import ctypes

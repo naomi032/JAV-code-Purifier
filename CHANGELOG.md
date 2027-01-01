@@ -2,6 +2,15 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本遵循语义化版本。
 
+## [3.1.1] — 2027-01-01
+
+### Fixed
+
+- **递归扫描没有过滤系统文件名**：`Thumbs.db`、`desktop.ini` 等已知系统文件只在非递归扫描中被跳过，递归扫描会把它们当作普通项目加入预览（在没有 Windows 隐藏 / 系统属性的平台或属性被移除时尤其明显）。现在递归扫描同样跳过这些文件名，并新增对应测试。
+- **CI 在 Ubuntu 26.04 上缺少 Python 3.9**：GitHub 的 `ubuntu-latest` 已切到 26.04，而 `actions/python-versions` 没有该系统的 3.9 构建。Linux 任务固定到 `ubuntu-24.04`，保留完整的 Python 3.9 / 3.12 / 3.13 测试矩阵。
+- CI 的 Actions 升级到 Node 24 版本：`actions/checkout@v5`、`actions/setup-python@v6`、`actions/setup-node@v5`，消除 Node 20 弃用警告。
+- 标准库测试增至 **84 项**；其余行为与 3.1.0 相同。
+
 ## [3.1.0] — 2027-01-01
 
 回归专注：**完整移除 MDCx 集成，把重命名模块打磨到可以发布**。WebUI 与 PyQt5 桌面 GUI 都保留，并共用同一个 SQLite 数据库和规则引擎；版本号升至 `3.1.0`。
@@ -114,6 +123,7 @@
 - 数据格式：v2 使用独立 SQLite 数据库；v1 的 JSON 文件只在显式迁移时被读取，不会被修改。
 - 旧版历史不可撤销；行为差异见 [docs/MIGRATION.md](docs/MIGRATION.md)。
 
+[3.1.1]: https://github.com/naomi032/JAV-code-Purifier/releases/tag/v3.1.1
 [3.1.0]: https://github.com/naomi032/JAV-code-Purifier/releases/tag/v3.1.0
 [3.0.0]: https://github.com/naomi032/JAV-code-Purifier/releases/tag/v3.0.0
 [2.0.0]: https://github.com/naomi032/JAV-code-Purifier/releases/tag/v2.0.0

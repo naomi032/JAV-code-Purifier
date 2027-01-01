@@ -1,6 +1,6 @@
 {
   "name": "jav-code-purifier-view-checks",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "private": true,
   "description": "Optional Node tooling for the zero-build web views (no runtime dependencies).",
   "type": "module",

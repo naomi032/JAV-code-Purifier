@@ -2,7 +2,7 @@
 
 > 本地优先的媒体文件名整理器。先把杂乱的文件名变成统一的番号格式，看到结果后再决定是否应用。
 
-**v3.1.0** 是一款专注文件重命名的工具：一个共享后端，三个入口——**零构建 WebUI**、**原生 PyQt5 桌面 GUI** 与 **可脚本化的 CLI**。只读扫描、先预览再应用、冲突提前拦截、每一批重命名都可以整批撤销。应用本身不联网、不上传文件名、不删除文件、不修改媒体内容。
+**v3.1.1** 是一款专注文件重命名的工具：一个共享后端，三个入口——**零构建 WebUI**、**原生 PyQt5 桌面 GUI** 与 **可脚本化的 CLI**。只读扫描、先预览再应用、冲突提前拦截、每一批重命名都可以整批撤销。应用本身不联网、不上传文件名、不删除文件、不修改媒体内容。
 
 ![WebUI 概览（深色）](docs/screenshots/web-overview-dark.png)
 
@@ -181,7 +181,7 @@ src/javpurifier/
 │  ├─ app.py             PyQt5 主窗口与五个页面
 │  └─ theme.py           Crossbow 风格色板 / QSS / 字体加载
 ├─ __main__.py           CLI（serve / gui / plan / apply / undo / history / migrate）
-tests/                   单元、API、迁移与旧数据库清理测试（83 项）
+tests/                   单元、API、迁移与旧数据库清理测试（84 项）
 scripts/                 check_views.mjs（视图冒烟）与 check_gui.py（PyQt5 离屏冒烟 / 截图）
 docs/                    架构、规则、迁移、更新日志与截图
 legacy/v1/               原始 v1 脚本（归档，不参与运行）
@@ -197,7 +197,7 @@ legacy/v1/               原始 v1 脚本（归档，不参与运行）
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-当前包含 **83 项**测试，覆盖规则幂等性与边界（含 FC2-PPV）、冲突 / 重复 / 手动覆盖、大小写重命名、历史与后进先出撤销、旧数据库中的 MDCx 残留清理、隐藏 / 系统属性跳过、HTTP 令牌 / Host / 路径穿越 / CSP、以及两种旧版历史导入。
+当前包含 **84 项**测试，覆盖规则幂等性与边界（含 FC2-PPV）、冲突 / 重复 / 手动覆盖、大小写重命名、历史与后进先出撤销、旧数据库中的 MDCx 残留清理、隐藏 / 系统属性跳过（含递归目录中的系统文件名）、HTTP 令牌 / Host / 路径穿越 / CSP、以及两种旧版历史导入。
 
 前端纯视图冒烟（需要 Node.js 18+）：
 
@@ -221,7 +221,7 @@ python scripts/check_gui.py --work .tmp/gui-smoke
 
 ## English
 
-JAV Code Purifier v3.1 is a local-first media filename organizer for Japanese video product codes. It ships a zero-build web UI (`python run.py`), an optional native PyQt5 desktop client (`python run.py gui`, requires PyQt5) and a scriptable CLI over one shared backend. The web/CLI core uses only the Python 3.9+ standard library. Renaming is preview-first, conflict-checked, recorded in SQLite and undoable in strict LIFO order. Highlights in this release: FC2-PPV code normalization, skipping Windows hidden/system files and folders, a global "reset manual edits" action in both front ends, and desktop bulk-selection controls. The optional metadata-scraping experiment was removed completely; the app makes no outbound requests and ships no scraping UI or Python modules. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design details and [docs/RULES.md](docs/RULES.md) for renaming rules. Test suite: 83 standard-library tests plus optional Node view smoke and PyQt5 offscreen smoke scripts.
+JAV Code Purifier v3.1.1 is a local-first media filename organizer for Japanese video product codes. It ships a zero-build web UI (`python run.py`), an optional native PyQt5 desktop client (`python run.py gui`, requires PyQt5) and a scriptable CLI over one shared backend. The web/CLI core uses only the Python 3.9+ standard library. Renaming is preview-first, conflict-checked, recorded in SQLite and undoable in strict LIFO order. Highlights in this release: FC2-PPV code normalization, skipping Windows hidden/system files and folders, a global "reset manual edits" action in both front ends, and desktop bulk-selection controls. The optional metadata-scraping experiment was removed completely; the app makes no outbound requests and ships no scraping UI or Python modules. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design details and [docs/RULES.md](docs/RULES.md) for renaming rules. Test suite: 84 standard-library tests plus optional Node view smoke and PyQt5 offscreen smoke scripts.
 
 ## License
 

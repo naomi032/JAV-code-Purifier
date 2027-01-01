@@ -124,7 +124,8 @@ def scan_folder(
             else:
                 rel_dir = rel_dir.replace(os.sep, "/")
             for filename in filenames:
-                if _is_hidden(filename):
+                if _is_hidden(filename) or _is_system(filename):
+                    skipped += 1
                     continue
                 full = os.path.join(dirpath, filename)
                 try:

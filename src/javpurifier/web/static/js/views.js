@@ -138,7 +138,7 @@ export function renderShell(state) {
           <span class="sep">·</span> 仅监听 127.0.0.1
           <span class="sep">·</span> 数据仅存本机
         </span>
-        <span class="status-right">版本 ${esc(state.boot?.version || '3.1.0')} <span class="sep">·</span> JAV Code Purifier</span>
+        <span class="status-right">版本 ${esc(state.boot?.version || '3.1.1')} <span class="sep">·</span> JAV Code Purifier</span>
       </footer>
     </div>
     ${renderModal(state)}
