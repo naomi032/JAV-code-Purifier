@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+
+# Tooling
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Local scratch space (UI verification, demo libraries, built artefacts)
+.tmp/
+
+# Local application data (never committed)
+*.db
+*.db-wal
+*.db-shm
+*.log
+config.ini
+state.json
+history.json
+custom_rules.json
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
