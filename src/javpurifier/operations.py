@@ -226,8 +226,18 @@ def apply_plan(
     }
 
 
-def undo_batch(store: Store, batch_id: Optional[int] = None) -> Dict[str, Any]:
-    """Undo the latest applied batch (or a specific one, if it is the latest)."""
+def undo_batch(
+    store: Store,
+    batch_id: Optional[int] = None,
+    entry_ids: Optional[Sequence[int]] = None,
+) -> Dict[str, Any]:
+    """Undo the latest applied batch, or selected entries within it.
+
+    When *entry_ids* is omitted the whole still-applied part of the batch is
+    reverted.  Supplying entry ids reverts only those rows, which makes a
+    single mistaken rename recoverable without giving up the safe LIFO rule
+    between batches.  Original names are still never overwritten.
+    """
 
     if batch_id is None:
         batch = store.latest_pending_batch()
@@ -260,9 +270,24 @@ def undo_batch(store: Store, batch_id: Optional[int] = None) -> Dict[str, Any]:
     failed: List[Dict[str, Any]] = []
     pending_before = [entry for entry in batch.entries if entry["state"] == "applied"]
 
-    for entry in reversed(batch.entries):
-        if entry["state"] != "applied":
-            continue
+    selected_ids: Optional[set] = None
+    if entry_ids is not None:
+        try:
+            selected_ids = {int(value) for value in entry_ids}
+        except (TypeError, ValueError):
+            raise OperationError("bad_request", "entry_ids 必须是条目编号数组")
+        if not selected_ids:
+            raise OperationError("bad_request", "请选择要撤销的条目")
+
+    candidates = [
+        entry
+        for entry in pending_before
+        if selected_ids is None or entry["id"] in selected_ids
+    ]
+    if not candidates:
+        raise OperationError("no_entries", "没有可撤销的已应用条目")
+
+    for entry in reversed(candidates):
         try:
             current = _safe_join(folder, entry["target_rel"])
             original = _safe_join(folder, entry["source_rel"])
@@ -312,4 +337,5 @@ def undo_batch(store: Store, batch_id: Optional[int] = None) -> Dict[str, Any]:
         "failed": failed,
         "undone_count": len(undone),
         "failed_count": len(failed),
+        "entry_ids": [entry["id"] for entry in candidates],
     }

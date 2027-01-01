@@ -2,7 +2,7 @@
 
 > 本地优先的媒体文件名整理器。先把杂乱的文件名变成统一的番号格式，看到结果后再决定是否应用。
 
-**v3.1.1** 是一款专注文件重命名的工具：一个共享后端，三个入口——**零构建 WebUI**、**原生 PyQt5 桌面 GUI** 与 **可脚本化的 CLI**。只读扫描、先预览再应用、冲突提前拦截、每一批重命名都可以整批撤销。应用本身不联网、不上传文件名、不删除文件、不修改媒体内容。
+**v3.2.0** 是一款专注文件重命名的工具：一个共享后端，三个入口——**零构建 WebUI**、**原生 PyQt5 桌面 GUI** 与 **可脚本化的 CLI**。只读扫描、先预览再应用、冲突提前拦截、每一批重命名都可以整批撤销；v3.2.0 还在 WebUI 中整合了原 `Navigater` 的演员归类流程。应用本身不联网、不上传文件名、不删除文件、不修改媒体内容。
 
 ![WebUI 概览（深色）](docs/screenshots/web-overview-dark.png)
 
@@ -15,8 +15,11 @@
 - **FC2-PPV 番号支持**：`FC2-PPV-1234567`、`FC2PPV1234567`、`FC2-1234567`、`FC2 PPV 1234567` 等写法统一规范为 `FC2-PPV-1234567`，数字部分保留 3–9 位、不截断。
 - **跳过隐藏与系统项目**：Windows 上带隐藏或系统属性的文件与文件夹不会进入计划；`.part` 等未完成下载与已知系统文件名继续跳过。
 - **可撤销历史**：每批重命名写入本地 SQLite，记录目录、时间与逐条路径；只允许撤销最新未撤销批次，部分失败可重试；旧版导入的历史仅存档。
+- **逐条撤销**：历史页内最新未撤销批次的每一条改名都能单独回退，其余条目保持不变；批次随后显示为「部分撤销」，仍可继续逐条或整批撤销。一条出错不会把整批一起回退。
+- **演员归类（原 Navigater / scratch）**：同时兼容 `待归类目录 / 作品 / 视频` 与 `待归类目录 / 演员名 / 作品 / 视频` 两种 MDCx 输出结构。识别演员后整体移入「大类 / 演员 / 原作品文件夹」；演员目录名会作为强提示，作品名只有番号或标题时也能识别。不依赖字段顺序，支持片假名 / 平假名、全半角、常见异体字与自定义别名；首次出现的演员会要求选择大类，作品难以归类时可直接新建大类。每次移动可单独撤销。
+- **本地预览与播放**：WebUI 的演员页模仿 Pornhub 式悬停预览——在已揭晓的前提下停留约 0.4 秒后，从视频中段（约 22%–50%）开始静音循环播放约 8 秒片段，并显示片段进度条；预览浮层展开后可直接把鼠标移入其中继续观看，移出「海报 + 预览浮层」才停止并释放视频源。点击播放视频、查看海报；媒体只通过短时签名地址读取，支持 Range 拖动。工作时默认模糊海报与视频，悬停不会自动揭晓，「暂时显示全部」90 秒后自动恢复模糊。
 - **规则可控**：4 个内置开关（清理下载前缀、移除 hhb、数字补零、清理括号与装饰）+ 有序自定义规则（前缀 / 后缀 / 替换）+ 规则试算。
-- **两个原生前端**：WebUI 与桌面 GUI 都提供概览、整理、历史、规则、设置五个页面，共用同一套规则、计划器、SQLite 存储与安全操作层；WebUI 支持浅色 / 深色 / 跟随系统，GUI 支持深色 / 浅色并记住选择。
+- **两个原生前端**：WebUI 提供概览、整理、演员、历史、规则、设置六个页面；桌面 GUI 提供概览、整理、历史、规则、设置五个页面，共用同一套规则、计划器、SQLite 存储与安全操作层；WebUI 支持浅色 / 深色 / 跟随系统，GUI 支持深色 / 浅色并记住选择。
 - **本地优先**：只监听回环地址，无外部字体 / CDN / 分析 / 遥测；规则与历史保存在本机 SQLite。
 - **零依赖核心**：WebUI、CLI、整理核心只需要 Python 3.9+ 标准库；只有桌面 GUI 需要可选的 PyQt5。
 
@@ -58,13 +61,13 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| `JAV-Code-Purifier-3.1.1-win64-portable.zip` | **推荐**：便携版桌面 GUI（PyQt5）；解压整个压缩包后运行文件夹里的 exe，不解包到临时目录 |
-| `JAV-Code-Purifier-Web-3.1.1-win64-portable.zip` | **推荐**：便携版本地 WebUI + CLI；解压后运行文件夹里的 exe |
-| `JAV-Code-Purifier-3.1.1-win64.exe` | 单文件桌面 GUI；不显示控制台。启动时会在系统临时目录解包 |
-| `JAV-Code-Purifier-Web-3.1.1-win64.exe` | 单文件 WebUI + CLI；不带参数运行会启动服务并打开浏览器 |
+| `JAV-Code-Purifier-3.2.0-win64-portable.zip` | **推荐**：便携版桌面 GUI（PyQt5）；解压整个压缩包后运行文件夹里的 exe，不解包到临时目录 |
+| `JAV-Code-Purifier-Web-3.2.0-win64-portable.zip` | **推荐**：便携版本地 WebUI + CLI；解压后运行文件夹里的 exe |
+| `JAV-Code-Purifier-3.2.0-win64.exe` | 单文件桌面 GUI；不显示控制台。启动时会在系统临时目录解包 |
+| `JAV-Code-Purifier-Web-3.2.0-win64.exe` | 单文件 WebUI + CLI；不带参数运行会启动服务并打开浏览器 |
 | `SHA256SUMS.txt` | 所有发布文件的 SHA-256 校验值 |
 
-可执行文件已经内置 Python 与所需依赖，不需要另外安装 Python 或 PyQt5。单文件版首次启动时会先在系统临时目录解包，可能需要几秒；如果机器限制临时目录，请使用便携版（不依赖临时目录）。设置、规则与历史仍保存在本机数据库（默认 `%LOCALAPPDATA%\JAVCodePurifier\purifier.db`）。WebUI / CLI 版也可以在终端中运行 `JAV-Code-Purifier-Web-3.1.1-win64.exe plan "D:\Media"` 等子命令。
+可执行文件已经内置 Python 与所需依赖，不需要另外安装 Python 或 PyQt5。单文件版首次启动时会先在系统临时目录解包，可能需要几秒；如果机器限制临时目录，请使用便携版（不依赖临时目录）。设置、规则与历史仍保存在本机数据库（默认 `%LOCALAPPDATA%\JAVCodePurifier\purifier.db`）。WebUI / CLI 版也可以在终端中运行 `JAV-Code-Purifier-Web-3.2.0-win64.exe plan "D:\Media"` 等子命令。
 
 > 当前只发布 Windows x64 版本。其他平台请使用下面的源码运行方式。
 
@@ -127,7 +130,7 @@ py -3.12 scripts\build_exe.py --target gui       # 只构建桌面 GUI
 py -3.12 scripts\build_exe.py --target web       # 只构建 WebUI / CLI
 ```
 
-入口脚本位于 `packaging/windows/`；输出在 `dist/`（不进入版本控制）。便携版 zip 内含 `README.txt`、exe 与 `_internal` 运行时目录。构建脚本会写入版本资源（文件属性中显示 `3.1.1`）并计算 SHA-256。
+入口脚本位于 `packaging/windows/`；输出在 `dist/`（不进入版本控制）。便携版 zip 内含 `README.txt`、exe 与 `_internal` 运行时目录。构建脚本会写入版本资源（文件属性中显示 `3.2.0`）并计算 SHA-256。
 
 ## 使用流程（文件名整理）
 
@@ -182,15 +185,38 @@ python run.py --version
 
 常用参数：`--scope files|folders`、`--recursive / --no-recursive`、`--json`。`apply` 只处理状态为可安全重命名的项目；冲突项会被跳过并报告，非交互模式必须加 `--yes`。
 
+## 演员归类（原 Navigater / scratch）
+
+在 WebUI 的 **演员** 页中，把 MDCx 刚生成的「序列号 + 演员 + 标题」作品文件夹按演员归入各类文件夹：
+
+1. 设置 **素材库根目录**（大类文件夹的父目录，例如 `L:\115\cloud\verified`）与 **待归类目录**（作品文件夹所在目录）。两者应在同一个磁盘卷；素材库可以包含现有 `妻之味 / 熟之韵 / 青柑 / 形之美` 等大类，现有 `大类 / 演员` 目录会被自动学习。
+2. 点击「重新扫描」。支持两种结构：`待归类目录 / 作品文件夹 / 视频`，以及 MDCx 常见的 `待归类目录 / 演员名称 / 作品文件夹 / 视频`。只有直接含顶层视频的文件夹才会成为作品；演员目录名会作为识别线索。视频、海报、字幕等文件都保留在原作品文件夹里。
+3. 每一行给出演员候选、置信状态、番号和海报。**识别是在完整文件夹名里搜索别名，不假设番号、演员、标题的先后顺序**；空格、全半角、片假名 / 平假名、长音符号、常见异体字和少量错字会被折叠或近似匹配。素材库已有的演员目录、用户添加的别名优先于内置种子别名。
+4. 高置信度且演员已有大类的作品显示「已识别」；未归类的演员显示「首次归类」，请选择大类或直接填写新大类；名称有出入 / 候选并列显示「需确认」；没有可靠候选显示「难以归类」，需要手动填写演员并选择 / 新建大类。
+5. 点击「归类…」后先看到完整目标路径，确认才会整体移动文件夹。目标已存在时绝不覆盖；若演员第一次被归类，移动成功后会记住该演员的大类。每条移动在「最近归类」里都有独立的「撤销此条」。
+6. 在「演员词典与自定义大类」中可以为同一演员添加中日文 / 罗马字别名、移除已保存别名或新增大类。自动变体不需要手动重复添加；离线环境无法自动推断所有中文译名与日文假名之间的对应关系，因此别名是可扩展的显式词典。
+
+CLI 对应命令：
+
+```bash
+python run.py scratch scan --library "L:\115\cloud\verified" --inbox "L:\115\cloud\inbox"
+python run.py scratch move "L:\115\cloud\inbox\BKD-353 ..." --actor "大槻响" --category "妻之味"
+python run.py scratch undo --move 1
+python run.py scratch alias "大槻ひびき" "大槻响" --category "妻之味"
+```
+
+完整设计、识别评分和接口见 [docs/SCRATCH.md](docs/SCRATCH.md)。这条流程不依赖联网刮削；演员资料页、头像抓取与外部站点查询没有迁移过来。
+
 ## 数据、隐私与安全边界
 
 - **数据位置**：Windows 为 `%LOCALAPPDATA%\JAVCodePurifier\purifier.db`；macOS 为 `~/Library/Application Support/JAVCodePurifier/`；Linux 为 `$XDG_DATA_HOME/javpurifier/` 或 `~/.local/share/javpurifier/`。可用环境变量 `JAVPURIFIER_HOME` 覆盖。设置、规则与批次历史都在这个 SQLite 文件里。
-- **只读扫描 + 仅重命名**：不读取媒体内容、不删除文件、不主动改扩展名、不把文件移动到其他目录。
+- **只读扫描 + 仅重命名**：重命名模块不读取媒体内容、不删除文件、不主动改扩展名、不移动文件夹；演员归类模块只在确认后整体移动作品文件夹，不修改其内部文件。
 - **安全重命名**：拒绝覆盖已存在的目标；仅大小写差异的重命名经临时名完成；应用前按磁盘现状重新计算计划，不信任过期的预览。
+- **安全归类**：只接受已配置待归类目录的直属作品文件夹，或「演员目录 / 作品文件夹」两级的叶子作品文件夹；演员名和大类名必须是单个合法路径段；不覆盖任何已存在目标；跨卷移动直接拒绝而不是退化为部分复制；每次移动都能单独撤销。
 - **不联网**：WebUI、GUI 与 CLI 都不会发起出站网络请求；没有元数据刮削、遥测或更新检查。只有主动点击「本项目仓库」链接时才会用系统浏览器打开 GitHub。
 - **本机服务**：只绑定回环地址；`/api/*` 需要随机会话令牌；校验 `Host` 防 DNS 重绑定；带 CSP、`X-Frame-Options: DENY`、`nosniff`、`no-referrer`；不提供 CORS。
-- **旧版数据兼容**：v3.1 升级数据库 schema 到 v3；若检测到已废弃的 v3.0 MDCx 缓存表与设置项，会在打开数据库时自动清理，历史、规则与文件夹偏好保持不变。
-- **明确不做**：删除 / 提权 / 解压、媒体播放、下载海报、自动写 NFO，或任何元数据刮削。
+- **旧版数据兼容**：当前 schema 为 v4（新增演员、别名、大类与归类移动表）；若检测到已废弃的 v3.0 MDCx 缓存表与设置项，会在打开数据库时自动清理，历史、规则与文件夹偏好保持不变。
+- **明确不做**：删除 / 提权 / 解压、下载或抓取海报、联网元数据刮削、自动写 NFO。WebUI 的预览与播放只针对本地已有媒体，且默认模糊。
 
 ## 项目结构
 
@@ -201,24 +227,27 @@ src/javpurifier/
 │  ├─ rules.py           文件名规则引擎与校验（含 FC2-PPV）
 │  ├─ scanner.py         文件 / 文件夹扫描、自然排序、跳过规则
 │  └─ planner.py         计划生成、冲突检测、手动覆盖
-├─ storage/store.py      SQLite：设置、规则、批次历史（schema v3）
-├─ operations.py         安全重命名、应用计划、撤销
+├─ storage/store.py      SQLite：设置、规则、批次历史、演员词典与归类记录（schema v4）
+├─ operations.py         安全重命名、应用计划、整批 / 逐条撤销
+├─ scratch/
+│  ├─ recognition.py     演员别名、假名 / 异体字 / 乱序名称识别
+│  └─ service.py         作品扫描、演员归类移动、撤销、词典与大类
 ├─ migrate.py            v1 数据导入
 ├─ paths.py              数据目录解析
 ├─ web/
 │  ├─ server.py          本地 HTTP 服务与 JSON API
-│  └─ static/            index.html、app.css、JS 模块、原版图标资产
+│  └─ static/            index.html、app.css、scratch.css、JS 模块、原版图标资产
 ├─ gui/
 │  ├─ app.py             PyQt5 主窗口与五个页面
 │  └─ theme.py           Crossbow 风格色板 / QSS / 字体加载
-├─ __main__.py           CLI（serve / gui / plan / apply / undo / history / migrate）
-tests/                   单元、API、迁移与旧数据库清理测试（84 项）
+├─ __main__.py           CLI（serve / gui / plan / apply / undo / history / migrate / scratch）
+tests/                   单元、API、迁移、演员识别与归类测试（112 项）
 scripts/                 check_views.mjs（视图冒烟）与 check_gui.py（PyQt5 离屏冒烟 / 截图）
 docs/                    架构、规则、迁移、更新日志与截图
 legacy/v1/               原始 v1 脚本（归档，不参与运行）
 ```
 
-架构细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+架构细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，演员归类说明见 [docs/SCRATCH.md](docs/SCRATCH.md)，更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 开发与测试
 
@@ -228,7 +257,7 @@ legacy/v1/               原始 v1 脚本（归档，不参与运行）
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-当前包含 **84 项**测试，覆盖规则幂等性与边界（含 FC2-PPV）、冲突 / 重复 / 手动覆盖、大小写重命名、历史与后进先出撤销、旧数据库中的 MDCx 残留清理、隐藏 / 系统属性跳过（含递归目录中的系统文件名）、HTTP 令牌 / Host / 路径穿越 / CSP、以及两种旧版历史导入。
+当前包含 **112 项**测试，覆盖规则幂等性与边界（含 FC2-PPV）、冲突 / 重复 / 手动覆盖、大小写重命名、历史与后进先出撤销、逐条撤销、旧数据库中的 MDCx 残留清理、隐藏 / 系统属性跳过（含递归目录中的系统文件名）、HTTP 令牌 / Host / 路径穿越 / CSP、两种旧版历史导入、乱序 / 别名 / 假名演员识别、演员目录优先的两级布局、归类移动与撤销、签名媒体地址与 Range 播放。
 
 前端纯视图冒烟（需要 Node.js 18+）：
 
@@ -238,7 +267,7 @@ node scripts/check_views.mjs
 npm run check:views
 ```
 
-它会把 **33 种**视图状态渲染到 `.tmp/rendered/`，检查模板错误、转义与关键结构；`package.json` 只用于声明这些脚本的 ESM 类型，不含依赖，也不需要构建。这不是运行应用的前置条件。
+它会把 **48 种**视图状态渲染到 `.tmp/rendered/`，检查模板错误、转义与关键结构；`package.json` 只用于声明这些脚本的 ESM 类型，不含依赖，也不需要构建。这不是运行应用的前置条件。
 
 可选的 PyQt5 离屏冒烟（需要 PyQt5；推荐使用系统 Python 3.12 等已安装 PyQt5 的环境）：
 
@@ -252,7 +281,7 @@ python scripts/check_gui.py --work .tmp/gui-smoke
 
 ## English
 
-JAV Code Purifier v3.1.1 is a local-first media filename organizer for Japanese video product codes. It ships a zero-build web UI (`python run.py`), an optional native PyQt5 desktop client (`python run.py gui`, requires PyQt5) and a scriptable CLI over one shared backend. The web/CLI core uses only the Python 3.9+ standard library. Renaming is preview-first, conflict-checked, recorded in SQLite and undoable in strict LIFO order. Highlights in this release: FC2-PPV code normalization, skipping Windows hidden/system files and folders, a global "reset manual edits" action in both front ends, and desktop bulk-selection controls. The optional metadata-scraping experiment was removed completely; the app makes no outbound requests and ships no scraping UI or Python modules. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design details and [docs/RULES.md](docs/RULES.md) for renaming rules. Test suite: 84 standard-library tests plus optional Node view smoke and PyQt5 offscreen smoke scripts.
+JAV Code Purifier v3.2.0 is a local-first media filename organizer for Japanese video product codes. It ships a zero-build web UI (`python run.py`), an optional native PyQt5 desktop client (`python run.py gui`, requires PyQt5) and a scriptable CLI over one shared backend. The web/CLI core uses only the Python 3.9+ standard library. Renaming is preview-first, conflict-checked, recorded in SQLite and undoable as a batch or entry by entry. v3.2.0 also integrates the old Navigater actor-filing concept into the Web UI: work folders are classified by actor and category, with alias-aware order-independent name matching, safe folder moves, per-move undo, local hover previews / playback and default NSFW blur. The scanner handles both flat `inbox/work/video` and MDCx actor-first `inbox/actor/work/video` layouts; an actor folder name is used as recognition evidence. Hover previews behave like a short muted highlight reel: after a delay, playback starts mid-clip, loops a short segment and tracks progress. The optional metadata-scraping experiment was removed completely; the app makes no outbound requests and ships no scraping UI or Python modules. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SCRATCH.md](docs/SCRATCH.md) and [docs/RULES.md](docs/RULES.md). Test suite: 112 standard-library tests plus optional Node view smoke and PyQt5 offscreen smoke scripts.
 
 ## License
 

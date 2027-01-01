@@ -8,10 +8,12 @@
 
 import { icon } from './icons.js';
 import { diffSegments, esc, fmtBytes, fmtTime, reasonLabel } from './util.js';
+import { renderScratchModal, renderScratchPage } from './scratch.js';
 
 export const NAV = [
   { key: 'overview', label: '概览', icon: 'home' },
   { key: 'workbench', label: '整理', icon: 'layers' },
+  { key: 'scratch', label: '演员', icon: 'users' },
   { key: 'history', label: '历史', icon: 'history' },
   { key: 'rules', label: '规则', icon: 'sliders' },
   { key: 'settings', label: '设置', icon: 'settings' },
@@ -110,6 +112,7 @@ export function renderShell(state) {
   let viewHtml = '';
   if (route === 'overview') viewHtml = renderOverview(state);
   else if (route === 'workbench') viewHtml = renderWorkbench(state);
+  else if (route === 'scratch') viewHtml = renderScratchPage(state);
   else if (route === 'history') viewHtml = renderHistory(state);
   else if (route === 'rules') viewHtml = renderRules(state);
   else if (route === 'settings') viewHtml = renderSettings(state);
@@ -138,7 +141,7 @@ export function renderShell(state) {
           <span class="sep">·</span> 仅监听 127.0.0.1
           <span class="sep">·</span> 数据仅存本机
         </span>
-        <span class="status-right">版本 ${esc(state.boot?.version || '3.1.1')} <span class="sep">·</span> JAV Code Purifier</span>
+        <span class="status-right">版本 ${esc(state.boot?.version || '3.2.0')} <span class="sep">·</span> JAV Code Purifier</span>
       </footer>
     </div>
     ${renderModal(state)}
@@ -631,6 +634,7 @@ function renderHistory(state) {
             <span class="hist-arrow">${icon('arrowRight', 12)}</span>
             <span class="hist-target mono">${esc(entry.target_rel)}</span>
             <span class="hist-state">${isReverted ? '<span class="mini-badge badge-info">已撤销</span>' : ''}</span>
+            <span class="hist-entry-action">${!isReverted && batch.can_undo ? `<button class="icon-btn sm" data-action="ask-undo-entry" data-batch="${batch.id}" data-entry="${entry.id}" title="仅撤销这一条" aria-label="仅撤销 ${esc(entry.source_rel)}">${icon('undo', 13)}</button>` : ''}</span>
           </div>`;
         })
         .join('');
@@ -889,6 +893,7 @@ function renderSettings(state) {
 export function renderModal(state) {
   const modal = state.modal;
   if (!modal) return '';
+  if (String(modal.type || '').startsWith('scratch-')) return renderScratchModal(state);
   let title = '';
   let body = '';
   let footer = '';
@@ -914,6 +919,14 @@ export function renderModal(state) {
     footer = `
       <button class="btn btn-ghost" data-action="modal-cancel">取消</button>
       <button class="btn btn-primary" data-action="confirm-undo" data-batch="${modal.batchId}" ${state.applying ? 'disabled' : ''}>${state.applying ? spinner(14) + ' 正在撤销…' : icon('undo', 15) + ' 确认撤销'}</button>`;
+  } else if (modal.type === 'undo-entry-confirm') {
+    title = '仅撤销这一条重命名？';
+    body = `
+      <div class="confirm-lead"><span class="confirm-icon warn">${icon('undo', 18)}</span><div><p>将把这一项恢复为原名，批次内其他项目保持不变。</p><span class="muted-text">若原名称已被占用，会保留当前名称并报告，不会覆盖。</span></div></div>
+      <div class="confirm-path"><span class="mono">${esc(modal.target)}</span>${icon('arrowRight', 13)}<span class="mono">${esc(modal.source)}</span></div>`;
+    footer = `
+      <button class="btn btn-ghost" data-action="modal-cancel">取消</button>
+      <button class="btn btn-primary" data-action="confirm-undo-entry" data-batch="${modal.batchId}" data-entry="${modal.entryId}" ${state.applying ? 'disabled' : ''}>${state.applying ? spinner(14) + ' 正在撤销…' : icon('undo', 15) + ' 仅撤销这一条'}</button>`;
   } else if (modal.type === 'reset-rules') {
     title = '恢复默认规则？';
     body = `

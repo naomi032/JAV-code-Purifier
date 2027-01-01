@@ -13,6 +13,8 @@ Security model
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import hmac
 import json
 import mimetypes
@@ -38,6 +40,8 @@ from ..core.rules import rename_entry
 from ..core.scanner import natural_key
 from ..operations import OperationError, apply_plan, undo_batch
 from ..paths import call_with_volume_retry, friendly_path_error, normalize_path
+from ..scratch import service as scratch_service
+from ..scratch.service import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from ..storage.store import Store
 
 MAX_BODY_BYTES = 4 * 1024 * 1024
@@ -45,9 +49,41 @@ LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data:; font-src 'self'; connect-src 'self'; "
+    "img-src 'self' data:; media-src 'self'; font-src 'self'; connect-src 'self'; "
     "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 )
+
+MEDIA_TICKET_TTL_SECONDS = 6 * 60 * 60
+MEDIA_TYPES = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".mov": "video/quicktime",
+    ".ts": "video/mp2t",
+    ".m2ts": "video/mp2t",
+    ".wmv": "video/x-ms-wmv",
+    ".avi": "video/x-msvideo",
+    ".flv": "video/x-flv",
+    ".ogv": "video/ogg",
+    ".mpg": "video/mpeg",
+    ".mpeg": "video/mpeg",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+}
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(value: str) -> bytes:
+    padding = "=" * (-len(value) % 4)
+    return base64.urlsafe_b64decode(value + padding)
 
 
 class ApiError(Exception):
@@ -63,6 +99,7 @@ class ServerState:
     def __init__(self, store: Store, token: str):
         self.store = store
         self.token = token
+        self.media_secret = secrets.token_bytes(32)
         self.static_dir = Path(__file__).resolve().parent / "static"
 
 
@@ -250,6 +287,34 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
         if not hmac.compare_digest(provided, self.state.token):
             raise ApiError(403, "forbidden", "会话令牌无效或已过期，请刷新页面后重试")
 
+    def _make_media_ticket(self, path_value: str) -> str:
+        """Create a short-lived signed URL usable by <img>/<video> elements.
+
+        Media elements cannot attach the API's custom header, so previews get
+        a signed URL instead.  The URL only authorizes the exact file path
+        that the scanner chose, never an arbitrary directory endpoint.
+        """
+
+        payload = {
+            "p": str(path_value),
+            "e": int(time.time()) + MEDIA_TICKET_TTL_SECONDS,
+        }
+        body = _b64url(
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        )
+        signature = _b64url(
+            hmac.new(self.state.media_secret, body.encode("ascii"), hashlib.sha256).digest()
+        )
+        return f"/media/{body}.{signature}"
+
+    def _attach_scratch_media(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        for item in payload.get("items", []) or []:
+            for field in ("poster", "video"):
+                media = item.get(field)
+                if isinstance(media, dict) and isinstance(media.get("path"), str):
+                    media["url"] = self._make_media_ticket(media["path"])
+        return payload
+
     def _json_body(self) -> Dict[str, Any]:
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -299,7 +364,18 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
         except ApiError as error:
             self._send_api_error(error)
         except OperationError as error:
-            status = 409 if error.code == "not_latest" else 400
+            if error.code in {
+                "not_latest",
+                "exists",
+                "actor_category_conflict",
+                "alias_conflict",
+                "already_undone",
+            }:
+                status = 409
+            elif error.code == "not_found":
+                status = 404
+            else:
+                status = 400
             self._send_api_error(ApiError(status, error.code, error.message, error.extra))
         except FileNotFoundError as error:
             self._send_api_error(ApiError(404, "not_found", str(error)))
@@ -328,6 +404,8 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
 
         if method == "GET":
+            if path.startswith("/media/"):
+                return self._serve_media(path[len("/media/"):])
             if path in ("/", "/index.html"):
                 return self._serve_index()
             if path.startswith(("/css/", "/js/", "/assets/")):
@@ -380,6 +458,100 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
         cache = "no-cache"
         self._send_bytes(candidate.read_bytes(), 200, content_type, cache=cache)
 
+    # -- signed media files --------------------------------------------------
+    def _media_payload(self, token: str) -> Dict[str, Any]:
+        if "." not in token:
+            raise ApiError(403, "media_ticket", "预览链接无效")
+        body, signature = token.rsplit(".", 1)
+        expected = _b64url(
+            hmac.new(self.state.media_secret, body.encode("ascii", "ignore"), hashlib.sha256).digest()
+        )
+        if not hmac.compare_digest(signature, expected):
+            raise ApiError(403, "media_ticket", "预览链接无效或已过期")
+        try:
+            payload = json.loads(_b64url_decode(body).decode("utf-8"))
+        except Exception:
+            raise ApiError(403, "media_ticket", "预览链接无效")
+        if not isinstance(payload, dict) or not isinstance(payload.get("p"), str):
+            raise ApiError(403, "media_ticket", "预览链接无效")
+        if int(payload.get("e") or 0) < int(time.time()):
+            raise ApiError(403, "media_ticket", "预览链接已过期，请重新扫描")
+        return payload
+
+    def _serve_media(self, token: str) -> None:
+        payload = self._media_payload(token)
+        candidate = normalize_path(payload["p"])
+        extension = candidate.suffix.lower()
+        if extension not in VIDEO_EXTENSIONS and extension not in IMAGE_EXTENSIONS:
+            raise ApiError(403, "media_ticket", "该文件类型不支持预览")
+        if not candidate.is_file():
+            raise ApiError(404, "not_found", "预览文件不存在")
+
+        content_type = MEDIA_TYPES.get(extension) or mimetypes.guess_type(str(candidate))[0] or "application/octet-stream"
+        try:
+            handle = candidate.open("rb")
+        except FileNotFoundError:
+            raise ApiError(404, "not_found", "预览文件不存在")
+        with handle:
+            size = os.fstat(handle.fileno()).st_size
+            range_header = (self.headers.get("Range") or "").strip()
+            start, end = 0, size - 1
+            status = 200
+            if range_header:
+                match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header)
+                if not match or (not match.group(1) and not match.group(2)) or size <= 0:
+                    self._send_range_not_satisfiable(size, content_type)
+                    return
+                if match.group(1):
+                    start = int(match.group(1))
+                    end = int(match.group(2)) if match.group(2) else size - 1
+                else:
+                    suffix_length = int(match.group(2))
+                    if suffix_length <= 0:
+                        self._send_range_not_satisfiable(size, content_type)
+                        return
+                    start = max(0, size - suffix_length)
+                    end = size - 1
+                if start > end or start >= size:
+                    self._send_range_not_satisfiable(size, content_type)
+                    return
+                end = min(end, size - 1)
+                status = 206
+            length = max(0, end - start + 1)
+            self.send_response(status)
+            self._send_common_headers()
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(length))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "private, max-age=3600, no-transform")
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            if self.command == "HEAD" or length <= 0:
+                return
+            handle.seek(start)
+            remaining = length
+            try:
+                while remaining > 0:
+                    chunk = handle.read(min(64 * 1024, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                # Browsers routinely abort range requests when seeking; this is
+                # not an application failure.
+                return
+
+    def _send_range_not_satisfiable(self, size: int, content_type: str) -> None:
+        self.send_response(416)
+        self._send_common_headers()
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", "0")
+        self.send_header("Content-Range", f"bytes */{size}")
+        self.send_header("Accept-Ranges", "bytes")
+        self.end_headers()
+
     # -- API: GET -----------------------------------------------------------
     def _api_get(self, path: str, query: Dict[str, List[str]]) -> None:
         store = self.state.store
@@ -412,6 +584,8 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
             payload = batch.to_dict()
             payload["can_undo"] = self._latest_pending_id() == batch.id
             return self._send_json({"batch": payload})
+        if path == "/api/scratch/state":
+            return self._send_json(scratch_service.get_state(store))
         raise ApiError(404, "not_found", "接口不存在")
 
     def _latest_pending_id(self) -> Optional[int]:
@@ -435,7 +609,16 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
             return self._send_json(self._apply(body))
         match = re.fullmatch(r"/api/history/(\d+)/undo", path)
         if match:
-            return self._send_json(self._undo(int(match.group(1))))
+            entry_ids = body.get("entry_ids") if isinstance(body, dict) else None
+            if entry_ids is not None:
+                if (
+                    not isinstance(entry_ids, list)
+                    or not entry_ids
+                    or len(entry_ids) > 10000
+                    or any(not isinstance(item, int) or isinstance(item, bool) for item in entry_ids)
+                ):
+                    raise ApiError(400, "bad_request", "entry_ids 必须是条目编号数组")
+            return self._send_json(self._undo(int(match.group(1)), entry_ids))
         if path == "/api/open-folder":
             target = body.get("path")
             if not isinstance(target, str) or not target.strip():
@@ -472,6 +655,33 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
                     "history": self._history_payload(),
                 }
             )
+        if path == "/api/scratch/config":
+            return self._send_json(scratch_service.configure(self.state.store, body))
+        if path == "/api/scratch/scan":
+            payload = scratch_service.scan(self.state.store)
+            return self._send_json(self._attach_scratch_media(payload))
+        if path == "/api/scratch/organize":
+            payload = scratch_service.organize(
+                self.state.store, body.get("source"), body.get("actor"), body.get("category")
+            )
+            return self._send_json(payload)
+        match = re.fullmatch(r"/api/scratch/moves/(\d+)/undo", path)
+        if match:
+            return self._send_json(scratch_service.undo_move(self.state.store, int(match.group(1))))
+        if path == "/api/scratch/aliases":
+            payload = scratch_service.add_alias(
+                self.state.store, body.get("actor"), body.get("alias"), body.get("category")
+            )
+            return self._send_json(payload)
+        if path == "/api/scratch/aliases/remove":
+            payload = scratch_service.remove_alias(
+                self.state.store, body.get("actor"), body.get("alias")
+            )
+            return self._send_json(payload)
+        if path == "/api/scratch/categories":
+            return self._send_json(scratch_service.add_category(self.state.store, body.get("name")))
+        if path == "/api/scratch/settings":
+            return self._send_json(scratch_service.update_settings(self.state.store, body))
         raise ApiError(404, "not_found", "接口不存在")
 
     def _parse_folder(self, value: Any) -> str:
@@ -539,13 +749,16 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
         store.set_setting("last_folder", fresh.folder)
         return {"result": result, "plan": fresh.to_dict()}
 
-    def _undo(self, batch_id: int) -> Dict[str, Any]:
+    def _undo(self, batch_id: int, entry_ids: Optional[List[int]] = None) -> Dict[str, Any]:
         store = self.state.store
         batch = store.get_batch(batch_id)
         if batch is None:
             raise ApiError(404, "not_found", "历史批次不存在")
-        result = undo_batch(store, batch_id)
+        result = undo_batch(store, batch_id, entry_ids)
         batch_after = store.get_batch(batch_id)
+        batch_payload = batch_after.to_dict() if batch_after else None
+        if batch_payload is not None:
+            batch_payload["can_undo"] = batch_after.id == self._latest_pending_id()
         fresh = None
         try:
             fresh = build_plan(batch.folder, batch.scope, batch.recursive, store.get_options(), store.get_rules()).to_dict()
@@ -553,7 +766,7 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
             fresh = None
         return {
             "result": result,
-            "batch": batch_after.to_dict() if batch_after else None,
+            "batch": batch_payload,
             "plan": fresh,
             "history": self._history_payload(),
         }

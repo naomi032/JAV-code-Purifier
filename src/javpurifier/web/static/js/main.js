@@ -30,6 +30,25 @@ const state = {
   modal: null,
   applying: false,
   picker: null,
+  scratch: {
+    loaded: false,
+    loading: false,
+    scanning: false,
+    state: null,
+    scan: null,
+    error: null,
+    configDraft: { library_root: '', inbox_path: '' },
+    editingConfig: false,
+    configBusy: false,
+    drafts: {},
+    revealed: new Set(),
+    revealAll: false,
+    modalRevealed: false,
+    busy: false,
+    hoverId: null,
+    aliasForm: { actor: '', alias: '', category: '' },
+    categoryForm: '',
+  },
   rulesForm: { kind: 'replace', find: '', replace: '' },
   tester: { input: 'hhd800.com@SSIS00123.chs.srt', result: null, loading: false },
   migrate: { path: '', busy: false, result: null, error: null },
@@ -41,6 +60,19 @@ const state = {
 
 let previewSeq = 0;
 let settingsQueue = Promise.resolve();
+let scratchRevealTimer = null;
+let scratchHoverTimer = null;
+let scratchHoverToken = 0;
+let scratchHoverRange = { start: 0, end: 0 };
+const SCRATCH_HOVER_DELAY_MS = 420;
+const SCRATCH_PREVIEW_SECONDS = 8;
+
+function clearScratchRevealTimer() {
+  if (scratchRevealTimer) {
+    clearTimeout(scratchRevealTimer);
+    scratchRevealTimer = null;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Rendering
@@ -61,6 +93,7 @@ function syncDynamicDom() {
 }
 
 function render() {
+  if (state.scratch?.hoverId || scratchHoverTimer) stopScratchHover();
   resolveTheme();
   app.classList.remove('boot');
   app.classList.toggle('is-initial', Boolean(state.animating));
@@ -349,16 +382,34 @@ function askUndo(batchId) {
   render();
 }
 
+function askUndoEntry(batchId, entryId) {
+  const batch = (state.history || []).find((item) => item.id === Number(batchId));
+  const entry = batch?.entries.find((item) => item.id === Number(entryId));
+  if (!batch || !entry || entry.state !== 'applied') {
+    toast('这一条已经撤销或不存在', 'info');
+    return;
+  }
+  state.modal = {
+    type: 'undo-entry-confirm',
+    batchId: batch.id,
+    entryId: entry.id,
+    source: entry.source_rel,
+    target: entry.target_rel,
+  };
+  render();
+}
+
 function normalizeFolder(value) {
   return String(value || '').replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase();
 }
 
-async function doUndo(batchId) {
+async function doUndo(batchId, entryId = null) {
   if (state.applying) return;
   state.applying = true;
   render();
   try {
-    const data = await api(`/api/history/${batchId}/undo`, { method: 'POST', body: {} });
+    const body = entryId === null ? {} : { entry_ids: [Number(entryId)] };
+    const data = await api(`/api/history/${batchId}/undo`, { method: 'POST', body });
     state.applying = false;
     state.modal = null;
     if (data.history) state.history = data.history;
@@ -381,6 +432,7 @@ async function doUndo(batchId) {
       render();
     }
     if (result.failed_count) toast(`已撤销 ${result.undone_count} 项，${result.failed_count} 项未完成，请查看历史详情`, 'warn');
+    else if (entryId !== null) toast('这一条已恢复原名，批次内其他项目保持不变', 'ok');
     else toast(`已撤销 ${result.undone_count} 项，名称已恢复`, 'ok');
   } catch (error) {
     state.applying = false;
@@ -427,17 +479,546 @@ async function loadHistory(silent = false) {
 }
 
 // ---------------------------------------------------------------------------
+// Actor filing (scratch)
+// ---------------------------------------------------------------------------
+
+function scratchSettings() {
+  return state.scratch.scan?.settings || state.scratch.state?.settings || { nsfw_blur: true, hover_video: true };
+}
+
+function scratchItemRevealed(id) {
+  if (!scratchSettings().nsfw_blur) return true;
+  return Boolean(state.scratch.revealAll) || state.scratch.revealed.has(id);
+}
+
+function cleanScratchDrafts() {
+  const items = state.scratch.scan?.items || [];
+  const ids = new Set(items.map((item) => item.id));
+  for (const key of Object.keys(state.scratch.drafts)) {
+    if (!ids.has(key)) delete state.scratch.drafts[key];
+  }
+  for (const id of Array.from(state.scratch.revealed)) {
+    if (!ids.has(id)) state.scratch.revealed.delete(id);
+  }
+}
+
+async function loadScratch() {
+  const s = state.scratch;
+  if (s.loading) return;
+  s.loading = true;
+  s.error = null;
+  if (state.route === 'scratch') render();
+  try {
+    const data = await api('/api/scratch/state');
+    s.state = data;
+    s.loaded = true;
+    s.loading = false;
+    s.configDraft = {
+      library_root: data.settings?.library_root || '',
+      inbox_path: (data.settings?.inbox_paths || [])[0] || '',
+    };
+    if (state.route === 'scratch') render();
+    if (data.configured) await scanScratch();
+  } catch (error) {
+    s.loading = false;
+    s.loaded = false;
+    s.error = error.message;
+    if (state.route === 'scratch') render();
+  }
+}
+
+async function scanScratch() {
+  const s = state.scratch;
+  if (s.scanning || !s.state?.configured) return;
+  s.scanning = true;
+  s.error = null;
+  if (state.route === 'scratch') render();
+  try {
+    const data = await api('/api/scratch/scan', { method: 'POST', body: {} });
+    s.scan = data;
+    s.scanning = false;
+    s.state = {
+      ...(s.state || {}),
+      configured: true,
+      settings: data.settings,
+      categories: data.categories,
+      actors: data.actors,
+      profiles: data.profiles,
+      moves: data.moves,
+      warnings: data.warnings,
+    };
+    s.configDraft = {
+      library_root: data.settings?.library_root || '',
+      inbox_path: (data.settings?.inbox_paths || [])[0] || '',
+    };
+    cleanScratchDrafts();
+    if (state.route === 'scratch') render();
+  } catch (error) {
+    s.scanning = false;
+    s.error = error.message;
+    if (state.route === 'scratch') render();
+  }
+}
+
+async function saveScratchConfig() {
+  const s = state.scratch;
+  if (s.configBusy) return;
+  const library = (s.configDraft?.library_root || '').trim();
+  const inbox = (s.configDraft?.inbox_path || '').trim();
+  if (!library || !inbox) {
+    toast('请填写素材库根目录和待归类目录', 'warn');
+    return;
+  }
+  s.configBusy = true;
+  s.error = null;
+  render();
+  try {
+    const data = await api('/api/scratch/config', {
+      method: 'POST',
+      body: { library_root: library, inbox_paths: [inbox] },
+    });
+    s.configBusy = false;
+    s.state = data;
+    s.scan = null;
+    s.editingConfig = false;
+    s.drafts = {};
+    s.revealed = new Set();
+    s.revealAll = false;
+    clearScratchRevealTimer();
+    s.configDraft = {
+      library_root: data.settings?.library_root || '',
+      inbox_path: (data.settings?.inbox_paths || [])[0] || '',
+    };
+    render();
+    toast('目录已保存，正在扫描待归类作品', 'ok');
+    await scanScratch();
+  } catch (error) {
+    s.configBusy = false;
+    s.error = error.message;
+    render();
+    toastError(error);
+  }
+}
+
+async function saveScratchSetting(key, value) {
+  try {
+    const data = await api('/api/scratch/settings', { method: 'POST', body: { [key]: value } });
+    state.scratch.state = data;
+    if (state.scratch.scan) {
+      state.scratch.scan = {
+        ...state.scratch.scan,
+        settings: data.settings,
+        categories: data.categories,
+        actors: data.actors,
+        profiles: data.profiles,
+        moves: data.moves,
+      };
+    }
+    if (key === 'nsfw_blur' && value) {
+      clearScratchRevealTimer();
+      state.scratch.revealed = new Set();
+      state.scratch.revealAll = false;
+      state.scratch.modalRevealed = false;
+    }
+    render();
+  } catch (error) {
+    render();
+    toastError(error);
+  }
+}
+
+function toggleScratchRevealAll() {
+  clearScratchRevealTimer();
+  state.scratch.revealAll = !state.scratch.revealAll;
+  if (state.scratch.revealAll) {
+    // "Temporarily show all" is intentionally short-lived so a paused moment
+    // does not leave the whole workspace unblurred for the rest of the day.
+    scratchRevealTimer = setTimeout(() => {
+      state.scratch.revealAll = false;
+      scratchRevealTimer = null;
+      if (state.route === 'scratch') render();
+    }, 90000);
+  }
+  render();
+}
+
+function hideAllScratchReveal() {
+  clearScratchRevealTimer();
+  state.scratch.revealed = new Set();
+  state.scratch.revealAll = false;
+  state.scratch.modalRevealed = false;
+  render();
+}
+
+function scratchActorCategory(actorName) {
+  const needle = String(actorName || '').trim().toLowerCase();
+  if (!needle) return '';
+  const profiles = state.scratch.scan?.profiles || state.scratch.state?.profiles || [];
+  const profile = profiles.find(
+    (entry) =>
+      String(entry.name || '').trim().toLowerCase() === needle ||
+      (entry.aliases || []).some((alias) => String(alias).trim().toLowerCase() === needle)
+  );
+  return profile?.category || '';
+}
+
+function openScratchOrganize(id) {
+  const s = state.scratch;
+  const item = s.scan?.items?.find((entry) => entry.id === id);
+  if (!item) return;
+  const draft = s.drafts[id] || { actor: item.actor || '', category: item.category || '', newCategory: '' };
+  const actor = String(draft.actor || '').trim();
+  const newCategory = String(draft.newCategory || '').trim();
+  const category = newCategory || String(draft.category || '').trim();
+  if (!actor) {
+    toast('请先填写演员名称', 'warn');
+    return;
+  }
+  if (!category) {
+    toast('请选择一个大类，或直接填写新大类', 'warn');
+    return;
+  }
+  s.drafts[id] = { ...draft, actor, newCategory };
+  s.modalRevealed = false;
+  state.modal = { type: 'scratch-confirm', itemId: id, actor, category };
+  render();
+}
+
+async function confirmScratchOrganize() {
+  const s = state.scratch;
+  const modal = state.modal;
+  if (s.busy || !modal || modal.type !== 'scratch-confirm') return;
+  const item = s.scan?.items?.find((entry) => entry.id === modal.itemId);
+  if (!item) return;
+  s.busy = true;
+  render();
+  try {
+    const data = await api('/api/scratch/organize', {
+      method: 'POST',
+      body: { source: item.source, actor: modal.actor, category: modal.category },
+    });
+    s.busy = false;
+    s.state = data.state;
+    s.scan = null;
+    state.modal = null;
+    delete s.drafts[item.id];
+    s.revealed.delete(item.id);
+    render();
+    toast(`已归入「${modal.category} / ${modal.actor}」，可随时单独撤销`, 'ok');
+    await scanScratch();
+  } catch (error) {
+    s.busy = false;
+    state.modal = null;
+    render();
+    toastError(error);
+  }
+}
+
+async function confirmScratchUndo(moveId) {
+  const s = state.scratch;
+  if (s.busy) return;
+  s.busy = true;
+  render();
+  try {
+    const data = await api(`/api/scratch/moves/${Number(moveId)}/undo`, { method: 'POST', body: {} });
+    s.busy = false;
+    s.state = data.state;
+    s.scan = null;
+    state.modal = null;
+    render();
+    toast('这次归类已撤销，作品已回到待归类目录', 'ok');
+    await scanScratch();
+  } catch (error) {
+    s.busy = false;
+    state.modal = null;
+    render();
+    toastError(error);
+  }
+}
+
+function openScratchPlayer(id) {
+  stopScratchHover();
+  state.scratch.modalRevealed = false;
+  state.modal = { type: 'scratch-player', itemId: id };
+  render();
+}
+
+function openScratchImage(id) {
+  stopScratchHover();
+  state.scratch.modalRevealed = false;
+  state.modal = { type: 'scratch-image', itemId: id };
+  render();
+}
+
+async function addScratchAlias() {
+  const s = state.scratch;
+  const form = s.aliasForm;
+  if (!String(form.actor || '').trim() || !String(form.alias || '').trim()) {
+    toast('请填写演员名称和别名', 'warn');
+    return;
+  }
+  try {
+    const data = await api('/api/scratch/aliases', {
+      method: 'POST',
+      body: {
+        actor: form.actor.trim(),
+        alias: form.alias.trim(),
+        category: form.category || undefined,
+      },
+    });
+    s.state = data.state;
+    s.aliasForm = { actor: form.actor, alias: '', category: form.category };
+    s.scan = null;
+    render();
+    toast('别名已保存，正在用新词典重新识别', 'ok');
+    await scanScratch();
+  } catch (error) {
+    toastError(error);
+  }
+}
+
+async function removeScratchAlias(actor, alias) {
+  try {
+    const data = await api('/api/scratch/aliases/remove', {
+      method: 'POST',
+      body: { actor, alias },
+    });
+    state.scratch.state = data.state;
+    state.scratch.scan = null;
+    render();
+    toast('别名已移除', 'ok');
+    await scanScratch();
+  } catch (error) {
+    toastError(error);
+  }
+}
+
+async function addScratchCategory() {
+  const s = state.scratch;
+  const name = String(s.categoryForm || '').trim();
+  if (!name) {
+    toast('请填写新大类名称', 'warn');
+    return;
+  }
+  try {
+    const data = await api('/api/scratch/categories', { method: 'POST', body: { name } });
+    s.state = data.state;
+    s.categoryForm = '';
+    s.scan = null;
+    render();
+    toast(`大类「${name}」已添加`, 'ok');
+    await scanScratch();
+  } catch (error) {
+    toastError(error);
+  }
+}
+
+function clearScratchHoverTimer() {
+  if (scratchHoverTimer) {
+    clearTimeout(scratchHoverTimer);
+    scratchHoverTimer = null;
+  }
+}
+
+function scratchTextHash(value) {
+  let hash = 2166136261;
+  const text = String(value || '');
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function scratchPreviewRange(duration, id, videoName) {
+  const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : SCRATCH_PREVIEW_SECONDS;
+  const segment = Math.min(SCRATCH_PREVIEW_SECONDS, Math.max(2, safeDuration));
+  if (!Number.isFinite(duration) || safeDuration <= segment + 2) {
+    return { start: 0, end: Number.isFinite(duration) && duration > 0 ? duration : segment };
+  }
+  // Pornhub-style hover preview: start somewhere in the interesting middle
+  // of the clip instead of always showing the first frame, and loop a short
+  // mute segment.  The start position is deterministic per work/video so the
+  // same card does not jump to a different part on every hover.
+  const spread = (scratchTextHash(`${id}|${videoName}`) % 2800) / 10000;
+  const startAt = Math.min(safeDuration * (0.22 + spread), Math.max(0, safeDuration - segment - 0.25));
+  return { start: Math.max(0, startAt), end: Math.min(safeDuration, startAt + segment) };
+}
+
+function setScratchHoverProgress(card, fraction) {
+  const bar = card.querySelector('[data-hover-progress]');
+  if (bar instanceof HTMLElement) {
+    bar.style.transform = `scaleX(${Math.max(0, Math.min(1, fraction))})`;
+  }
+}
+
+function startScratchHoverPreview(card) {
+  const hover = card.querySelector('.scratch-hover');
+  const video = card.querySelector('video[data-hover-video]');
+  const badge = card.querySelector('[data-hover-badge]');
+  if (!(hover instanceof HTMLElement) || !(video instanceof HTMLVideoElement)) return;
+  const id = card.dataset.workId;
+  const item = state.scratch.scan?.items?.find((entry) => entry.id === id);
+  if (!item?.video?.url || !id) return;
+
+  hover.classList.remove('is-playing', 'is-error');
+  hover.classList.add('is-loading');
+  if (badge) badge.textContent = '正在准备预览…';
+  setScratchHoverProgress(card, 0);
+
+  const beginPlayback = () => {
+    if (!video.isConnected || state.scratch.hoverId !== id) return;
+    const range = scratchPreviewRange(Number(video.duration), id, item.video.name);
+    scratchHoverRange = range;
+    try {
+      if (range.start > 0) video.currentTime = range.start;
+    } catch {
+      /* metadata is complete here; a browser may still refuse a seek */
+    }
+    video.play().catch(() => {
+      if (video.isConnected) {
+        hover.classList.remove('is-loading');
+        hover.classList.add('is-error');
+        if (badge) badge.textContent = '点击播放查看完整视频';
+      }
+    });
+  };
+
+  video.onloadedmetadata = beginPlayback;
+  video.onplaying = () => {
+    if (!video.isConnected) return;
+    hover.classList.remove('is-loading', 'is-error');
+    hover.classList.add('is-playing');
+    if (badge) badge.textContent = '静音循环预览';
+  };
+  video.onerror = () => {
+    if (!video.isConnected) return;
+    hover.classList.remove('is-loading', 'is-playing');
+    hover.classList.add('is-error');
+    if (badge) badge.textContent = '此视频无法在网页内预览';
+  };
+  video.ontimeupdate = () => {
+    if (!video.isConnected) return;
+    const { start, end } = scratchHoverRange;
+    if (!(end > start)) return;
+    let current = video.currentTime;
+    if (Number.isFinite(end) && current >= end - 0.06) {
+      try {
+        video.currentTime = start;
+      } catch {
+        /* ignore seek races while the decoder is loading */
+      }
+      current = start;
+    }
+    setScratchHoverProgress(card, (current - start) / (end - start));
+  };
+  video.onended = () => {
+    if (!video.isConnected) return;
+    try {
+      video.currentTime = scratchHoverRange.start;
+    } catch {
+      /* ignore */
+    }
+    video.play().catch(() => {});
+  };
+
+  video.muted = true;
+  video.preload = 'auto';
+  video.src = item.video.url;
+  video.load();
+}
+
+function stopScratchHover() {
+  clearScratchHoverTimer();
+  scratchHoverToken += 1;
+  for (const video of document.querySelectorAll('video[data-hover-video]')) {
+    video.onloadedmetadata = null;
+    video.onplaying = null;
+    video.onerror = null;
+    video.ontimeupdate = null;
+    video.onended = null;
+    video.pause();
+    video.removeAttribute('src');
+    try {
+      video.load();
+    } catch {
+      /* element may already be detached after a re-render */
+    }
+  }
+  for (const hover of document.querySelectorAll('.scratch-hover.is-loading, .scratch-hover.is-playing, .scratch-hover.is-error')) {
+    hover.classList.remove('is-loading', 'is-playing', 'is-error');
+  }
+  for (const bar of document.querySelectorAll('[data-hover-progress]')) {
+    if (bar instanceof HTMLElement) bar.style.transform = 'scaleX(0)';
+  }
+  for (const card of document.querySelectorAll('.scratch-card')) {
+    const badge = card.querySelector('[data-hover-badge]');
+    if (badge) {
+      badge.textContent = scratchItemRevealed(card.dataset.workId) ? '悬停片刻后播放' : '揭晓后可预览';
+    }
+  }
+  scratchHoverRange = { start: 0, end: 0 };
+  state.scratch.hoverId = null;
+}
+
+function handlePointerOver(event) {
+  const target = event.target;
+  if (!(target instanceof Element) || state.modal) return;
+  const poster = target.closest('.scratch-poster');
+  if (!poster) return;
+  const card = poster.closest('.scratch-card');
+  if (!card) return;
+  const id = card.dataset.workId;
+  if (!id || state.scratch.hoverId === id) return;
+  stopScratchHover();
+  state.scratch.hoverId = id;
+  if (!scratchSettings().hover_video || !scratchItemRevealed(id)) return;
+  const item = state.scratch.scan?.items?.find((entry) => entry.id === id);
+  if (!item?.video?.url || !card.querySelector('video[data-hover-video]')) return;
+  const token = scratchHoverToken;
+  scratchHoverTimer = setTimeout(() => {
+    scratchHoverTimer = null;
+    if (token !== scratchHoverToken || state.modal || state.scratch.hoverId !== id) return;
+    if (!card.isConnected) return;
+    startScratchHoverPreview(card);
+  }, SCRATCH_HOVER_DELAY_MS);
+}
+
+function handlePointerOut(event) {
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const surface = target.closest('.scratch-poster, .scratch-hover');
+  if (!surface) return;
+  const card = surface.closest('.scratch-card');
+  if (!card) return;
+  // The enlarged preview overlaps the card body.  Moving from the thumbnail
+  // into that preview is still the same hover interaction (and makes the
+  // preview feel like a Pornhub-style inline player rather than a tooltip that
+  // vanishes as soon as the pointer leaves the thumbnail).
+  if (event.relatedTarget instanceof Element) {
+    const nextSurface = event.relatedTarget.closest('.scratch-poster, .scratch-hover');
+    if (nextSurface && nextSurface.closest('.scratch-card') === card) return;
+  }
+  stopScratchHover();
+}
+
+// ---------------------------------------------------------------------------
 // Folder picker
 // ---------------------------------------------------------------------------
 
-async function openPicker() {
+async function openPicker(target = 'folder') {
+  const scratchDraft = state.scratch.configDraft || {};
+  let initial = state.folder || state.settings.last_folder || '';
+  if (target === 'scratch-library') initial = scratchDraft.library_root || '';
+  else if (target === 'scratch-inbox') initial = scratchDraft.inbox_path || '';
   state.picker = {
     data: null,
     roots: [],
     shortcuts: [],
     loading: true,
     error: null,
-    input: state.folder || state.settings.last_folder || '',
+    pickTarget: target,
+    input: initial,
   };
   render();
   try {
@@ -445,7 +1026,7 @@ async function openPicker() {
     if (!state.picker) return;
     state.picker.roots = roots.roots || [];
     state.picker.shortcuts = roots.shortcuts || [];
-    const start = state.folder || state.settings.last_folder || roots.home || '';
+    const start = initial || roots.home || '';
     await pickerList(start);
   } catch (error) {
     if (!state.picker) return;
@@ -624,12 +1205,19 @@ function applyTheme(pref) {
 
 function routeFromHash() {
   const hash = location.hash.replace(/^#\/?/, '');
-  return ['overview', 'workbench', 'history', 'rules', 'settings'].includes(hash) ? hash : 'overview';
+  return ['overview', 'workbench', 'scratch', 'history', 'rules', 'settings'].includes(hash) ? hash : 'overview';
 }
 
 function handleRouteChange() {
   const next = routeFromHash();
   if (next === state.route) return;
+  if (state.route === 'scratch' && next !== 'scratch') {
+    stopScratchHover();
+    clearScratchRevealTimer();
+    state.scratch.revealed = new Set();
+    state.scratch.revealAll = false;
+    state.scratch.modalRevealed = false;
+  }
   state.route = next;
   state.animating = true;
   state.modal = null;
@@ -637,6 +1225,14 @@ function handleRouteChange() {
   state.picker = null;
   if (next === 'history') {
     loadHistory();
+  } else if (next === 'scratch') {
+    if (!state.scratch.loaded) loadScratch();
+    else if (state.scratch.state?.configured && !state.scratch.scan) {
+      render();
+      scanScratch();
+    } else {
+      render();
+    }
   } else {
     render();
     if (next === 'overview' && state.history === null) loadHistory(true);
@@ -653,6 +1249,7 @@ function handleClick(event) {
 
   if (target.matches('[data-overlay]')) {
     if (state.applying) return;
+    if (state.scratch.busy && ['scratch-confirm', 'scratch-undo-confirm'].includes(state.modal?.type)) return;
     if (target.dataset.overlay === 'picker') closePicker();
     else {
       state.modal = null;
@@ -670,7 +1267,95 @@ function handleClick(event) {
 
   switch (action) {
     case 'open-picker':
-      openPicker();
+      openPicker(button.dataset.pick || 'folder');
+      break;
+    case 'scratch-browse':
+      openPicker(button.dataset.field === 'inbox' ? 'scratch-inbox' : 'scratch-library');
+      break;
+    case 'scratch-edit-config':
+      state.scratch.editingConfig = true;
+      state.scratch.configDraft = {
+        library_root: scratchSettings().library_root || '',
+        inbox_path: (scratchSettings().inbox_paths || [])[0] || '',
+      };
+      render();
+      break;
+    case 'scratch-cancel-config':
+      state.scratch.editingConfig = false;
+      state.scratch.configDraft = {
+        library_root: scratchSettings().library_root || '',
+        inbox_path: (scratchSettings().inbox_paths || [])[0] || '',
+      };
+      render();
+      break;
+    case 'scratch-save-config':
+      saveScratchConfig();
+      break;
+    case 'scratch-refresh':
+      scanScratch();
+      break;
+    case 'scratch-reload':
+      loadScratch();
+      break;
+    case 'scratch-dismiss-error':
+      state.scratch.error = null;
+      render();
+      break;
+    case 'scratch-reveal':
+      stopScratchHover();
+      if (button.dataset.id) state.scratch.revealed.add(button.dataset.id);
+      render();
+      break;
+    case 'scratch-hide':
+      stopScratchHover();
+      if (button.dataset.id) state.scratch.revealed.delete(button.dataset.id);
+      render();
+      break;
+    case 'scratch-reveal-all':
+      stopScratchHover();
+      toggleScratchRevealAll();
+      break;
+    case 'scratch-hide-all':
+      stopScratchHover();
+      hideAllScratchReveal();
+      break;
+    case 'scratch-player':
+      openScratchPlayer(button.dataset.id);
+      break;
+    case 'scratch-image':
+      openScratchImage(button.dataset.id);
+      break;
+    case 'scratch-reveal-modal':
+      state.scratch.modalRevealed = true;
+      render();
+      break;
+    case 'scratch-organize':
+      openScratchOrganize(button.dataset.id);
+      break;
+    case 'scratch-confirm-organize':
+      confirmScratchOrganize();
+      break;
+    case 'scratch-undo':
+      state.scratch.modalRevealed = false;
+      state.modal = { type: 'scratch-undo-confirm', moveId: Number(button.dataset.move) };
+      render();
+      break;
+    case 'scratch-confirm-undo':
+      confirmScratchUndo(button.dataset.move);
+      break;
+    case 'scratch-add-alias':
+      addScratchAlias();
+      break;
+    case 'scratch-remove-alias':
+      removeScratchAlias(button.dataset.actor, button.dataset.alias);
+      break;
+    case 'scratch-add-category':
+      addScratchCategory();
+      break;
+    case 'scratch-open-folder':
+      if (button.dataset.path) {
+        api('/api/open-folder', { method: 'POST', body: { path: button.dataset.path } }).catch(toastError);
+      }
       break;
     case 'refresh-preview':
       preview();
@@ -718,6 +1403,7 @@ function handleClick(event) {
       break;
     case 'modal-cancel':
       if (state.applying) break;
+      if (state.scratch.busy && ['scratch-confirm', 'scratch-undo-confirm'].includes(state.modal?.type)) break;
       state.modal = null;
       render();
       break;
@@ -750,8 +1436,14 @@ function handleClick(event) {
     case 'ask-undo':
       askUndo(button.dataset.batch);
       break;
+    case 'ask-undo-entry':
+      askUndoEntry(button.dataset.batch, button.dataset.entry);
+      break;
     case 'confirm-undo':
       doUndo(Number(button.dataset.batch));
+      break;
+    case 'confirm-undo-entry':
+      doUndo(Number(button.dataset.batch), Number(button.dataset.entry));
       break;
     case 'undo-batch':
       doUndo(Number(button.dataset.batch));
@@ -776,7 +1468,19 @@ function handleClick(event) {
       break;
     case 'picker-choose': {
       const path = state.picker?.data?.path;
-      if (path) selectFolder(path);
+      if (path) {
+        const target = state.picker?.pickTarget || 'folder';
+        if (target === 'scratch-library' || target === 'scratch-inbox') {
+          state.scratch.configDraft = {
+            ...(state.scratch.configDraft || {}),
+            [target === 'scratch-library' ? 'library_root' : 'inbox_path']: path,
+          };
+          state.picker = null;
+          render();
+        } else {
+          selectFolder(path);
+        }
+      }
       break;
     }
     case 'rule-up':
@@ -833,6 +1537,31 @@ function handleChange(event) {
     toggleRow(target.dataset.id, target.checked);
   } else if (action === 'toggle-all' && target instanceof HTMLInputElement) {
     toggleAllVisible(target.checked);
+  } else if (action === 'scratch-setting' && target instanceof HTMLInputElement) {
+    saveScratchSetting(target.dataset.key, target.checked);
+  } else if (action === 'scratch-category' && target instanceof HTMLSelectElement) {
+    const id = target.dataset.workId;
+    if (id) {
+      const draft = state.scratch.drafts[id] || {};
+      state.scratch.drafts[id] = { ...draft, category: target.value, newCategory: '' };
+      render();
+    }
+  } else if (target.dataset.input === 'scratch-alias-category' && target instanceof HTMLSelectElement) {
+    state.scratch.aliasForm.category = target.value;
+  } else if (target.dataset.input === 'scratch-actor' && target instanceof HTMLInputElement) {
+    const id = target.dataset.workId;
+    if (id) {
+      const draft = state.scratch.drafts[id] || { actor: '', category: '', newCategory: '' };
+      const category = scratchActorCategory(target.value);
+      state.scratch.drafts[id] = {
+        ...draft,
+        actor: target.value,
+        ...(category ? { category } : {}),
+      };
+      const card = target.closest('.scratch-card');
+      const select = card?.querySelector('[data-action="scratch-category"]');
+      if (category && select instanceof HTMLSelectElement) select.value = category;
+    }
   } else if (action === 'toggle-recursive' && target instanceof HTMLInputElement) {
     const checked = target.checked;
     enqueue(async () => {
@@ -874,6 +1603,28 @@ function handleInput(event) {
     if (state.picker) state.picker.input = target.value;
   } else if (kind === 'migrate-input') {
     state.migrate.path = target.value;
+  } else if (kind === 'scratch-config-library') {
+    state.scratch.configDraft = { ...(state.scratch.configDraft || {}), library_root: target.value };
+  } else if (kind === 'scratch-config-inbox') {
+    state.scratch.configDraft = { ...(state.scratch.configDraft || {}), inbox_path: target.value };
+  } else if (kind === 'scratch-actor') {
+    const id = target.dataset.workId;
+    if (id) {
+      const draft = state.scratch.drafts[id] || { actor: '', category: '', newCategory: '' };
+      state.scratch.drafts[id] = { ...draft, actor: target.value };
+    }
+  } else if (kind === 'scratch-category-new') {
+    const id = target.dataset.workId;
+    if (id) {
+      const draft = state.scratch.drafts[id] || { actor: '', category: '', newCategory: '' };
+      state.scratch.drafts[id] = { ...draft, newCategory: target.value };
+    }
+  } else if (kind === 'scratch-alias-actor') {
+    state.scratch.aliasForm.actor = target.value;
+  } else if (kind === 'scratch-alias-value') {
+    state.scratch.aliasForm.alias = target.value;
+  } else if (kind === 'scratch-category-name') {
+    state.scratch.categoryForm = target.value;
   } else if (kind === 'rule-find') {
     state.rulesForm.find = target.value;
   } else if (kind === 'rule-replace') {
@@ -888,6 +1639,7 @@ function handleKeydown(event) {
 
   if (event.key === 'Escape') {
     if (state.applying) return;
+    if (state.scratch.busy && ['scratch-confirm', 'scratch-undo-confirm'].includes(state.modal?.type)) return;
     if (state.modal) {
       state.modal = null;
       render();
@@ -935,6 +1687,21 @@ function handleKeydown(event) {
       runMigrate();
       return;
     }
+    if (inputKind === 'scratch-config-library' || inputKind === 'scratch-config-inbox') {
+      event.preventDefault();
+      saveScratchConfig();
+      return;
+    }
+    if (inputKind === 'scratch-alias-actor' || inputKind === 'scratch-alias-value') {
+      event.preventDefault();
+      addScratchAlias();
+      return;
+    }
+    if (inputKind === 'scratch-category-name') {
+      event.preventDefault();
+      addScratchCategory();
+      return;
+    }
   }
 
   const mod = event.ctrlKey || event.metaKey;
@@ -969,7 +1736,8 @@ async function init() {
     state.recursive = Boolean(boot.settings.recursive);
     state.folder = boot.settings.last_folder || '';
     render();
-    if (state.folder) preview();
+    if (state.route === 'scratch') loadScratch();
+    else if (state.folder) preview();
     loadHistory(true);
   } catch (error) {
     renderFatal(error);
@@ -988,6 +1756,8 @@ document.addEventListener('change', handleChange);
 document.addEventListener('input', handleInput);
 document.addEventListener('keydown', handleKeydown);
 document.addEventListener('submit', (event) => event.preventDefault());
+document.addEventListener('pointerover', handlePointerOver);
+document.addEventListener('pointerout', handlePointerOut);
 window.addEventListener('hashchange', handleRouteChange);
 window.addEventListener('dragover', (event) => event.preventDefault());
 window.addEventListener('drop', (event) => event.preventDefault());

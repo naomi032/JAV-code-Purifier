@@ -132,6 +132,76 @@ class ApplyUndoTests(unittest.TestCase):
         self.assertEqual(undo["undone_count"], 0)
         self.assertEqual(undo["failed"][0]["code"], "missing")
 
+    def test_single_entry_undo_leaves_other_entries_and_can_continue(self):
+        self.touch("SSIS00123.mp4", "first")
+        self.touch("ABP001.mp4", "second")
+        result = self.apply()
+        batch = self.store.get_batch(result["batch_id"])
+        first_entry = next(entry for entry in batch.entries if entry["source_rel"] == "SSIS00123.mp4")
+        second_entry = next(entry for entry in batch.entries if entry["source_rel"] == "ABP001.mp4")
+
+        undo = undo_batch(self.store, batch.id, [first_entry["id"]])
+        self.assertEqual(undo["undone_count"], 1)
+        self.assertEqual(undo["failed_count"], 0)
+        self.assertEqual(undo["status"], "partially_undone")
+        self.assertTrue((self.root / "SSIS00123.mp4").exists())
+        self.assertFalse((self.root / "SSIS-123.mp4").exists())
+        self.assertTrue((self.root / "ABP-001.mp4").exists())
+        self.assertEqual(
+            next(entry for entry in self.store.get_batch(batch.id).entries if entry["id"] == first_entry["id"])["state"],
+            "reverted",
+        )
+        self.assertEqual(
+            next(entry for entry in self.store.get_batch(batch.id).entries if entry["id"] == second_entry["id"])["state"],
+            "applied",
+        )
+
+        undo = undo_batch(self.store, batch.id, [second_entry["id"]])
+        self.assertEqual(undo["undone_count"], 1)
+        self.assertEqual(undo["status"], "undone")
+        self.assertTrue((self.root / "ABP001.mp4").exists())
+        self.assertFalse((self.root / "ABP-001.mp4").exists())
+        self.assertEqual(self.store.get_batch(batch.id).status, "undone")
+
+    def test_single_entry_undo_conflict_keeps_that_entry_applied(self):
+        self.touch("SSIS00123.mp4", "first")
+        self.touch("ABP001.mp4", "second")
+        result = self.apply()
+        batch = self.store.get_batch(result["batch_id"])
+        first_entry = next(entry for entry in batch.entries if entry["source_rel"] == "SSIS00123.mp4")
+        second_entry = next(entry for entry in batch.entries if entry["source_rel"] == "ABP001.mp4")
+        self.touch("SSIS00123.mp4", "occupied")
+
+        undo = undo_batch(self.store, batch.id, [first_entry["id"]])
+        self.assertEqual(undo["undone_count"], 0)
+        self.assertEqual(undo["failed_count"], 1)
+        self.assertEqual(undo["failed"][0]["code"], "exists")
+        self.assertEqual(undo["status"], "applied")
+        self.assertTrue((self.root / "SSIS-123.mp4").exists())
+
+        undo = undo_batch(self.store, batch.id, [second_entry["id"]])
+        self.assertEqual(undo["undone_count"], 1)
+        self.assertEqual(undo["status"], "partially_undone")
+        self.assertTrue((self.root / "ABP001.mp4").exists())
+
+        (self.root / "SSIS00123.mp4").unlink()
+        undo = undo_batch(self.store, batch.id, [first_entry["id"]])
+        self.assertEqual(undo["undone_count"], 1)
+        self.assertEqual(undo["status"], "undone")
+        self.assertTrue((self.root / "SSIS00123.mp4").exists())
+
+    def test_single_entry_undo_requires_latest_batch(self):
+        self.touch("ABP001.mp4")
+        first = self.apply()
+        first_batch = self.store.get_batch(first["batch_id"])
+        self.touch("SSIS00123.mp4")
+        second = self.apply()
+        with self.assertRaises(OperationError) as ctx:
+            undo_batch(self.store, first_batch.id, [first_batch.entries[0]["id"]])
+        self.assertEqual(ctx.exception.code, "not_latest")
+        self.assertEqual(ctx.exception.extra["blocking_batch_id"], second["batch_id"])
+        self.assertTrue((self.root / "ABP-001.mp4").exists())
+
     def test_archived_batch_cannot_be_undone(self):
         batch_id = self.store.create_batch(
             self.root, "files", False, [{"source_rel": "ABP001.mp4", "target_rel": "ABP-001.mp4"}],

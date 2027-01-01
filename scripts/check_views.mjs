@@ -8,7 +8,7 @@ mkdirSync(outDir, { recursive: true });
 
 const options = { clean_prefix: true, remove_hhb: true, pad_digits: true, clean_decorations: true };
 const boot = {
-  app: 'JAV Code Purifier', version: '3.1.1', data_dir: 'C:/Users/Administrator/AppData/Local/JAVCodePurifier',
+  app: 'JAV Code Purifier', version: '3.2.0', data_dir: 'C:/Users/Administrator/AppData/Local/JAVCodePurifier',
   db_path: 'C:/Users/Administrator/AppData/Local/JAVCodePurifier/purifier.db',
 };
 function makeState(patch = {}) {
@@ -20,6 +20,12 @@ function makeState(patch = {}) {
     plan: null, loading: false, error: null,
     overrides: {}, excluded: new Set(), editing: null, search: '', filter: 'all',
     history: null, historyLoading: false, historyError: null, modal: null, applying: false, picker: null,
+    scratch: {
+      loaded: false, loading: false, scanning: false, state: null, scan: null, error: null,
+      configDraft: { library_root: '', inbox_path: '' }, editingConfig: false, configBusy: false,
+      drafts: {}, revealed: new Set(), revealAll: false, modalRevealed: false, busy: false, hoverId: null,
+      aliasForm: { actor: '', alias: '', category: '' }, categoryForm: '',
+    },
     rulesForm: { kind: 'replace', find: '', replace: '' },
     tester: { input: 'hhd800.com@SSIS00123.chs.srt', result: null, loading: false },
     migrate: { path: '', busy: false, result: null, error: null },
@@ -75,6 +81,61 @@ const rules = [
   { kind: 'suffix', find: '-收藏', replace: '' },
 ];
 
+const scratchSettings = {
+  library_root: 'L:\\115\\cloud\\verified',
+  inbox_paths: ['L:\\115\\cloud\\inbox'],
+  nsfw_blur: true,
+  hover_video: true,
+};
+const scratchProfiles = [
+  { key: '大槻响', name: '大槻响', category: '妻之味', aliases: ['大槻ひびき', '大槻ヒビキ'] },
+];
+const scratchActors = [
+  { name: '大槻响', category: '妻之味', aliases: ['大槻响', '大槻ひびき'], known: true },
+  { name: '三上悠亜', category: '', aliases: ['三上悠亚', '三上悠亜'], known: false },
+];
+const scratchItem = {
+  id: 'L:\\115\\cloud\\inbox\\大槻响\\BKD-353-4K 大槻响 母子交配',
+  source: 'L:\\115\\cloud\\inbox\\大槻响\\BKD-353-4K 大槻响 母子交配',
+  inbox: 'L:\\115\\cloud\\inbox',
+  folder: 'BKD-353-4K 大槻响 母子交配',
+  code: 'BKD-353',
+  actor_context: '大槻响',
+  layout: 'actor-work',
+  poster: { name: 'poster.jpg', path: 'L:\\115\\cloud\\inbox\\BKD-353-4K 大槻响 母子交配\\poster.jpg', url: '/media/demo-poster', size: 1024, mtime: 0 },
+  video: { name: 'BKD-353-4K.mp4', path: 'L:\\115\\cloud\\inbox\\BKD-353-4K 大槻响 母子交配\\BKD-353-4K.mp4', url: '/media/demo-video', size: 1000000, mtime: 0 },
+  media: { videos: ['BKD-353-4K.mp4'], images: ['poster.jpg'], subtitles: ['BKD-353-4K.chs.srt'] },
+  candidates: [{ name: '大槻响', category: '妻之味', known: true, score: 1, matched: '大槻响', confidence: 'high' }],
+  ambiguous: false,
+  status: 'ready',
+  actor: '大槻响',
+  category: '妻之味',
+};
+const scratchMove = {
+  id: 8, created_at: '2026-01-01T12:00:00+00:00',
+  source: 'L:\\115\\cloud\\inbox\\BKD-350 大槻响 标题',
+  destination: 'L:\\115\\cloud\\verified\\妻之味\\大槻响\\BKD-350 大槻响 标题',
+  actor: '大槻响', category: '妻之味', work_name: 'BKD-350 大槻响 标题',
+  state: 'applied', undone_at: null, can_undo: true, previous_category: '', actor_was_new: false,
+};
+const scratchState = {
+  configured: true, settings: scratchSettings, defaults: scratchSettings,
+  categories: ['妻之味', '熟之韵', '青柑', '形之美'], default_categories: ['妻之味', '熟之韵', '青柑', '形之美'],
+  actors: scratchActors, profiles: scratchProfiles, moves: [scratchMove], warnings: [],
+};
+const scratchScan = {
+  settings: scratchSettings, categories: scratchState.categories, actors: scratchActors,
+  profiles: scratchProfiles, items: [scratchItem], total: 1, counts: { ready: 1, needs_category: 0, review: 0, unresolved: 0 },
+  truncated: false, warnings: [], moves: [scratchMove],
+};
+const defaultScratchState = {
+  loaded: true, loading: false, scanning: false, state: scratchState, scan: scratchScan, error: null,
+  configDraft: { library_root: scratchSettings.library_root, inbox_path: scratchSettings.inbox_paths[0] },
+  editingConfig: false, configBusy: false, drafts: {}, revealed: new Set(), revealAll: false,
+  modalRevealed: false, busy: false, hoverId: null,
+  aliasForm: { actor: '', alias: '', category: '' }, categoryForm: '',
+};
+
 const cases = {
   'overview-empty': { route: 'overview', folder: '', plan: null },
   'overview-loaded': { route: 'overview', folder: 'D:\\Media\\Library', plan, history: historyBatches },
@@ -109,6 +170,21 @@ const cases = {
   'picker-data': { picker: { loading: false, error: null, data: { path: 'D:\\Media\\Library', parent: 'D:\\Media', is_root: false, truncated: false, entries: [{ name: '系列合集', path: 'D:\\Media\\Library\\系列合集' }, { name: 'Old', path: 'D:\\Media\\Library\\Old' }] }, roots: [{ label: 'C:\\', path: 'C:\\' }, { label: 'D:\\', path: 'D:\\' }], shortcuts: [{ label: '主目录', path: 'C:\\Users\\Administrator' }], input: 'D:\\Media\\Library' } },
   'picker-empty': { picker: { loading: false, error: null, data: { path: 'D:\\Media', parent: 'D:\\', is_root: false, truncated: true, entries: [] }, roots: [], shortcuts: [], input: 'D:\\Media' } },
   'picker-error': { picker: { loading: false, error: '文件夹不存在', data: null, roots: [], shortcuts: [], input: 'Z:\\Nope' } },
+  'scratch-loading': { route: 'scratch', scratch: { ...defaultScratchState, state: null, scan: null, loaded: false } },
+  'scratch-unconfigured': { route: 'scratch', scratch: { ...defaultScratchState, state: { ...scratchState, configured: false, settings: { ...scratchSettings, library_root: '', inbox_paths: [] } }, scan: null, configDraft: { library_root: '', inbox_path: '' } } },
+  'scratch-error': { route: 'scratch', scratch: { ...defaultScratchState, scan: null, error: '待归类目录不可用' } },
+  'scratch-empty': { route: 'scratch', scratch: { ...defaultScratchState, scan: { ...scratchScan, items: [], total: 0, counts: { ready: 0, needs_category: 0, review: 0, unresolved: 0 } } } },
+  'scratch-ready': { route: 'scratch', scratch: defaultScratchState },
+  'scratch-revealed': { route: 'scratch', scratch: { ...defaultScratchState, revealed: new Set([scratchItem.id]) } },
+  'scratch-editing': { route: 'scratch', scratch: { ...defaultScratchState, editingConfig: true } },
+  'scratch-needs-category': { route: 'scratch', scratch: { ...defaultScratchState, scan: { ...scratchScan, items: [{ ...scratchItem, status: 'needs_category', category: '', candidates: [{ ...scratchItem.candidates[0], category: '' }] }], counts: { ready: 0, needs_category: 1, review: 0, unresolved: 0 } } } },
+  'scratch-modal-confirm': { route: 'scratch', scratch: defaultScratchState, modal: { type: 'scratch-confirm', itemId: scratchItem.id, actor: '大槻响', category: '妻之味' } },
+  'scratch-modal-confirm-new': { route: 'scratch', scratch: defaultScratchState, modal: { type: 'scratch-confirm', itemId: scratchItem.id, actor: '大槻响', category: '新大类' } },
+  'scratch-modal-player': { route: 'scratch', scratch: defaultScratchState, modal: { type: 'scratch-player', itemId: scratchItem.id } },
+  'scratch-modal-player-revealed': { route: 'scratch', scratch: { ...defaultScratchState, modalRevealed: true }, modal: { type: 'scratch-player', itemId: scratchItem.id } },
+  'scratch-modal-image': { route: 'scratch', scratch: defaultScratchState, modal: { type: 'scratch-image', itemId: scratchItem.id } },
+  'scratch-modal-undo': { route: 'scratch', scratch: defaultScratchState, modal: { type: 'scratch-undo-confirm', moveId: 8 } },
+  'modal-undo-entry': { route: 'history', history: historyBatches, modal: { type: 'undo-entry-confirm', batchId: 12, entryId: 1, source: 'SSIS00123.mp4', target: 'SSIS-123.mp4' } },
 };
 
 let failed = 0;

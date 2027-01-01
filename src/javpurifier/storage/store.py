@@ -20,9 +20,9 @@ from typing import Any, Dict, Iterable, List, Optional, Union
 
 from ..core.models import BatchSummary, CustomRule, Options, normalize_custom_rules
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
-SETTING_KEYS = ("options", "last_folder", "scope", "recursive", "legacy_imports")
+SETTING_KEYS = ("options", "last_folder", "scope", "recursive", "legacy_imports", "scratch")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (
@@ -66,6 +66,49 @@ CREATE TABLE IF NOT EXISTS batch_entries (
 
 CREATE INDEX IF NOT EXISTS idx_entries_batch ON batch_entries(batch_id, seq);
 CREATE INDEX IF NOT EXISTS idx_batches_status ON batches(status, id);
+
+-- Scratch (actor-based library filing).  These tables live in the same local
+-- database as rename history and settings so the whole workflow stays
+-- local-first and transactional.
+CREATE TABLE IF NOT EXISTS scratch_actors (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_key  TEXT NOT NULL UNIQUE,
+    name       TEXT NOT NULL,
+    category   TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS scratch_aliases (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_id  INTEGER NOT NULL REFERENCES scratch_actors(id) ON DELETE CASCADE,
+    alias     TEXT NOT NULL,
+    alias_key TEXT NOT NULL,
+    UNIQUE(actor_id, alias_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_scratch_aliases_key ON scratch_aliases(alias_key);
+
+CREATE TABLE IF NOT EXISTS scratch_categories (
+    name       TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS scratch_moves (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at  TEXT NOT NULL,
+    source      TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    actor       TEXT NOT NULL,
+    category    TEXT NOT NULL,
+    work_name   TEXT NOT NULL,
+    state       TEXT NOT NULL DEFAULT 'applied',
+    undone_at   TEXT,
+    previous_category TEXT NOT NULL DEFAULT '',
+    actor_was_new     INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_scratch_moves_state ON scratch_moves(state, id);
 """
 
 
@@ -319,6 +362,223 @@ class Store:
             )
             connection.commit()
 
+    # ------------------------------------------------------------------ scratch
+    def list_scratch_actors(self) -> List[Dict[str, Any]]:
+        """Return actor profiles (canonical folder name, category and aliases)."""
+
+        with self._lock, self._connection() as connection:
+            actor_rows = connection.execute(
+                "SELECT id, actor_key, name, category FROM scratch_actors ORDER BY name COLLATE NOCASE"
+            ).fetchall()
+            alias_rows = connection.execute(
+                "SELECT actor_id, alias FROM scratch_aliases ORDER BY id"
+            ).fetchall()
+        aliases: Dict[int, List[str]] = {}
+        for row in alias_rows:
+            aliases.setdefault(row["actor_id"], []).append(row["alias"])
+        return [
+            {
+                "key": row["actor_key"],
+                "name": row["name"],
+                "category": row["category"] or "",
+                "aliases": aliases.get(row["id"], []),
+            }
+            for row in actor_rows
+        ]
+
+    def get_scratch_actor(self, actor_key: str) -> Optional[Dict[str, Any]]:
+        for actor in self.list_scratch_actors():
+            if actor["key"] == actor_key:
+                return actor
+        return None
+
+    def find_scratch_actor_by_alias(self, alias_key: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connection() as connection:
+            row = connection.execute(
+                "SELECT a.actor_key, a.name, a.category FROM scratch_aliases s "
+                "JOIN scratch_actors a ON a.id = s.actor_id WHERE s.alias_key = ? LIMIT 1",
+                (alias_key,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {"key": row["actor_key"], "name": row["name"], "category": row["category"] or ""}
+
+    def upsert_scratch_actor(
+        self, actor_key: str, name: str, category: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Create or update one actor profile.
+
+        ``category=None`` leaves an existing assignment untouched; an empty
+        string explicitly clears it.  This is important for first-time actor
+        classification, where the first confirmed move remembers the category.
+        """
+
+        now = utc_now()
+        with self._lock, self._connection() as connection:
+            row = connection.execute(
+                "SELECT id, name, category FROM scratch_actors WHERE actor_key = ?", (actor_key,)
+            ).fetchone()
+            if row is None:
+                connection.execute(
+                    "INSERT INTO scratch_actors(actor_key, name, category, created_at, updated_at) "
+                    "VALUES(?, ?, ?, ?, ?)",
+                    (actor_key, name, category or "", now, now),
+                )
+            else:
+                updated_category = row["category"] if category is None else (category or "")
+                connection.execute(
+                    "UPDATE scratch_actors SET name = ?, category = ?, updated_at = ? WHERE id = ?",
+                    (name, updated_category, now, row["id"]),
+                )
+            connection.commit()
+            saved = connection.execute(
+                "SELECT id, actor_key, name, category FROM scratch_actors WHERE actor_key = ?",
+                (actor_key,),
+            ).fetchone()
+            aliases = [
+                item["alias"]
+                for item in connection.execute(
+                    "SELECT alias FROM scratch_aliases WHERE actor_id = ? ORDER BY id", (saved["id"],)
+                ).fetchall()
+            ]
+        return {
+            "key": saved["actor_key"],
+            "name": saved["name"],
+            "category": saved["category"] or "",
+            "aliases": aliases,
+        }
+
+    def add_scratch_alias(self, actor_key: str, alias: str, alias_key: str) -> bool:
+        with self._lock, self._connection() as connection:
+            cursor = connection.execute(
+                "INSERT OR IGNORE INTO scratch_aliases(actor_id, alias, alias_key) "
+                "SELECT id, ?, ? FROM scratch_actors WHERE actor_key = ?",
+                (alias, alias_key, actor_key),
+            )
+            connection.commit()
+            return cursor.rowcount > 0
+
+    def remove_scratch_alias(self, actor_key: str, alias_key: str) -> bool:
+        with self._lock, self._connection() as connection:
+            cursor = connection.execute(
+                "DELETE FROM scratch_aliases WHERE alias_key = ? AND actor_id = "
+                "(SELECT id FROM scratch_actors WHERE actor_key = ?)",
+                (alias_key, actor_key),
+            )
+            connection.commit()
+            return cursor.rowcount > 0
+
+    def list_scratch_categories(self) -> List[str]:
+        with self._lock, self._connection() as connection:
+            rows = connection.execute(
+                "SELECT name FROM scratch_categories ORDER BY name COLLATE NOCASE"
+            ).fetchall()
+        return [row["name"] for row in rows]
+
+    def add_scratch_category(self, name: str) -> bool:
+        with self._lock, self._connection() as connection:
+            cursor = connection.execute(
+                "INSERT OR IGNORE INTO scratch_categories(name, created_at) VALUES(?, ?)",
+                (name, utc_now()),
+            )
+            connection.commit()
+            return cursor.rowcount > 0
+
+    def create_scratch_move(
+        self,
+        source: str,
+        destination: str,
+        actor: str,
+        category: str,
+        work_name: str,
+        *,
+        previous_category: str = "",
+        actor_was_new: bool = False,
+    ) -> int:
+        with self._lock, self._connection() as connection:
+            cursor = connection.execute(
+                "INSERT INTO scratch_moves(created_at, source, destination, actor, category, work_name, state, "
+                "previous_category, actor_was_new) VALUES(?, ?, ?, ?, ?, ?, 'applied', ?, ?)",
+                (
+                    utc_now(),
+                    source,
+                    destination,
+                    actor,
+                    category,
+                    work_name,
+                    previous_category,
+                    1 if actor_was_new else 0,
+                ),
+            )
+            connection.commit()
+            return int(cursor.lastrowid)
+
+    def _scratch_move_dict(self, row: sqlite3.Row) -> Dict[str, Any]:
+        return {
+            "id": row["id"],
+            "created_at": row["created_at"],
+            "source": row["source"],
+            "destination": row["destination"],
+            "actor": row["actor"],
+            "category": row["category"],
+            "work_name": row["work_name"],
+            "state": row["state"],
+            "undone_at": row["undone_at"],
+            "can_undo": row["state"] == "applied",
+            "previous_category": row["previous_category"] or "",
+            "actor_was_new": bool(row["actor_was_new"]),
+        }
+
+    def get_scratch_move(self, move_id: int) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM scratch_moves WHERE id = ?", (int(move_id),)
+            ).fetchone()
+        return self._scratch_move_dict(row) if row is not None else None
+
+    def list_scratch_moves(self, limit: int = 50) -> List[Dict[str, Any]]:
+        limit = max(1, min(int(limit), 500))
+        with self._lock, self._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM scratch_moves ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [self._scratch_move_dict(row) for row in rows]
+
+    def mark_scratch_move_undone(self, move_id: int) -> bool:
+        with self._lock, self._connection() as connection:
+            cursor = connection.execute(
+                "UPDATE scratch_moves SET state = 'undone', undone_at = ? "
+                "WHERE id = ? AND state = 'applied'",
+                (utc_now(), int(move_id)),
+            )
+            connection.commit()
+            return cursor.rowcount > 0
+
+    def count_applied_scratch_moves(self, actor_key: str, exclude_id: Optional[int] = None) -> int:
+        """Count moves that still justify an actor profile (used by undo)."""
+
+        from ..scratch.recognition import normalize_key
+
+        with self._lock, self._connection() as connection:
+            rows = connection.execute(
+                "SELECT id, actor FROM scratch_moves WHERE state = 'applied'"
+            ).fetchall()
+        count = 0
+        for row in rows:
+            if exclude_id is not None and row["id"] == int(exclude_id):
+                continue
+            if normalize_key(row["actor"]) == actor_key:
+                count += 1
+        return count
+
+    def delete_scratch_actor(self, actor_key: str) -> bool:
+        with self._lock, self._connection() as connection:
+            cursor = connection.execute(
+                "DELETE FROM scratch_actors WHERE actor_key = ?", (actor_key,)
+            )
+            connection.commit()
+            return cursor.rowcount > 0
+
     def close(self) -> None:  # pragma: no cover - convenience
         """Reserved for symmetry; connections are opened per operation."""
 
@@ -329,4 +589,5 @@ DEFAULT_SETTINGS = {
     "last_folder": "",
     "scope": "files",
     "recursive": False,
+    "scratch": {},
 }
