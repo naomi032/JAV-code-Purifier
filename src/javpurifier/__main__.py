@@ -362,6 +362,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     serve = sub.add_parser("serve", help="启动本地 Web 界面（默认命令）")
     serve.add_argument("--port", type=int, default=0, help="端口，0 表示自动选择空闲端口")
+    serve.add_argument(
+        "--host",
+        default=None,
+        help="监听地址（默认 127.0.0.1；Docker 内使用 0.0.0.0；也可用 JAVPURIFIER_HOST）",
+    )
+    serve.add_argument(
+        "--allow-host",
+        action="append",
+        default=[],
+        metavar="HOSTNAME",
+        help="额外允许访问的 Host 主机名，可重复；也可用 JAVPURIFIER_ALLOWED_HOSTS（逗号分隔）",
+    )
     serve.add_argument("--no-browser", action="store_true", help="启动后不自动打开浏览器")
     serve.add_argument(
         "--folder",
@@ -492,7 +504,17 @@ def main(argv: Optional[List[str]] = None) -> int:
                 return 1
             store.set_setting("last_folder", str(candidate))
             print(f"默认文件夹已设置为：{candidate}")
-        return run_server(store, port=getattr(args, "port", 0), open_browser=not getattr(args, "no_browser", False))
+        host = getattr(args, "host", None) or os.environ.get("JAVPURIFIER_HOST") or "127.0.0.1"
+        allowed_hosts = list(getattr(args, "allow_host", []) or [])
+        env_allowed_hosts = os.environ.get("JAVPURIFIER_ALLOWED_HOSTS", "")
+        allowed_hosts.extend(part.strip() for part in env_allowed_hosts.split(",") if part.strip())
+        return run_server(
+            store,
+            host=host,
+            port=getattr(args, "port", 0),
+            open_browser=not getattr(args, "no_browser", False),
+            allowed_hosts=allowed_hosts,
+        )
 
     store = _store()
     try:

@@ -1,0 +1,25 @@
+services:
+  jav-purifier:
+    image: ghcr.io/naomi032/jav-code-purifier:3.3.0
+    build:
+      context: .
+      args:
+        VERSION: "3.3.0"
+    container_name: jav-code-purifier
+    restart: unless-stopped
+    ports:
+      - "${JAVPURIFIER_BIND:-0.0.0.0}:${JAVPURIFIER_PORT:-8798}:8798"
+    environment:
+      JAVPURIFIER_HOME: /config
+      JAVPURIFIER_ALLOWED_HOSTS: "${JAVPURIFIER_ALLOWED_HOSTS:-}"
+      JAVPURIFIER_SYNC_POLL_SECONDS: "${JAVPURIFIER_SYNC_POLL_SECONDS:-5}"
+      PUID: "${PUID:-1000}"
+      PGID: "${PGID:-1000}"
+    volumes:
+      # SQLite settings, rules, history, actor data and sync mappings.
+      - ./data:/config
+      # Mount host paths at the SAME absolute path in the container. This keeps
+      # the .strm files (which contain the source video's absolute path) usable
+      # by players running on the NAS / host. The source is read-only.
+      - "${JAVPURIFIER_SOURCE_ROOT:-/mnt/mdcx-source}:${JAVPURIFIER_SOURCE_ROOT:-/mnt/mdcx-source}:ro"
+      - "${JAVPURIFIER_TARGET_ROOT:-/mnt/strm-target}:${JAVPURIFIER_TARGET_ROOT:-/mnt/strm-target}"

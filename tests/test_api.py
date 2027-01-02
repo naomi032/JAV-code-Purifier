@@ -129,6 +129,69 @@ class StaticAndAuthTests(ApiTestCase):
         self.assertEqual(payload["error"]["code"], "not_found")
 
 
+class RemoteHostTests(unittest.TestCase):
+    def setUp(self):
+        self.ws = make_workspace("remotehost")
+        self.store = Store(self.ws.path / "test.db")
+        self.servers = []
+
+    def tearDown(self):
+        for server, thread in self.servers:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+        self.ws.cleanup()
+
+    def start(self, host, allowed_hosts=()):
+        server = create_server(
+            self.store,
+            host,
+            0,
+            watch_sync=False,
+            allowed_hosts=allowed_hosts,
+        )
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+        )
+        thread.start()
+        self.servers.append((server, thread))
+        return server, server.server_address[1]
+
+    def request(self, port, host, token):
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        connection.request("GET", "/api/bootstrap", headers={"Host": host, "X-Purifier-Token": token})
+        response = connection.getresponse()
+        payload = json.loads(response.read().decode("utf-8"))
+        connection.close()
+        return response.status, payload
+
+    def test_non_ip_bind_is_rejected_and_loopback_rejects_remote_ip_host(self):
+        with self.assertRaises(ValueError):
+            create_server(self.store, "purifier.example", 0, watch_sync=False)
+        server, port = self.start("127.0.0.1")
+        status, payload = self.request(port, "192.168.1.20:8798", server.state.token)
+        self.assertEqual(status, 403)
+        self.assertEqual(payload["error"]["code"], "bad_host")
+
+    def test_remote_bind_accepts_ip_literals_but_rejects_arbitrary_dns_names(self):
+        server, port = self.start("0.0.0.0")
+        for host in ("192.168.1.20:8798", "127.0.0.1:8798", "[fd00::20]:8798"):
+            status, payload = self.request(port, host, server.state.token)
+            self.assertEqual(status, 200, host)
+            self.assertIn("settings", payload)
+        status, payload = self.request(port, "evil.example:8798", server.state.token)
+        self.assertEqual(status, 403)
+        self.assertEqual(payload["error"]["code"], "bad_host")
+
+    def test_explicit_allowed_hostnames_are_normalized(self):
+        server, port = self.start("0.0.0.0", allowed_hosts=["NAS.Home.Arp:8798", "nas2.local"])
+        status, _ = self.request(port, "nas.home.arp:8798", server.state.token)
+        self.assertEqual(status, 200)
+        status, payload = self.request(port, "other.home.arp:8798", server.state.token)
+        self.assertEqual(status, 403)
+        self.assertEqual(payload["error"]["code"], "bad_host")
+
+
 class PreviewApplyUndoTests(ApiTestCase):
     def test_preview_flow(self):
         self.touch("SSIS00123.mp4")

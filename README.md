@@ -21,7 +21,7 @@
 - **MDCx → `.strm` 同步**：把一个 MDCx 输出目录映射到 `.strm` 目标根目录，镜像文件夹改名 / 新增 / 删除；NFO、海报等元数据原样复制，视频在目标中生成 `.strm` 文件并写入最新源路径。自动模式只在源文件树稳定后触发，首次必须先手动建立基线；目标旧内容移动到 `.purifier-sync-trash` 回收站，空源默认阻止自动清理。
 - **规则可控**：4 个内置开关（清理下载前缀、移除 hhb、数字补零、清理括号与装饰）+ 有序自定义规则（前缀 / 后缀 / 替换）+ 规则试算。
 - **两个原生前端**：WebUI 提供概览、整理、演员、同步、历史、规则、设置七个页面；桌面 GUI 提供概览、整理、历史、规则、设置五个页面，共用同一套规则、计划器、SQLite 存储与安全操作层；WebUI 支持浅色 / 深色 / 跟随系统，GUI 支持深色 / 浅色并记住选择。
-- **本地优先**：只监听回环地址，无外部字体 / CDN / 分析 / 遥测；规则与历史保存在本机 SQLite。
+- **本地优先**：默认只监听回环地址（Docker 部署可显式监听局域网），无外部字体 / CDN / 分析 / 遥测；规则与历史保存在本机 SQLite。
 - **零依赖核心**：WebUI、CLI、整理核心只需要 Python 3.9+ 标准库；只有桌面 GUI 需要可选的 PyQt5。
 
 ## 界面预览
@@ -70,9 +70,27 @@
 
 可执行文件已经内置 Python 与所需依赖，不需要另外安装 Python 或 PyQt5。单文件版首次启动时会先在系统临时目录解包，可能需要几秒；如果机器限制临时目录，请使用便携版（不依赖临时目录）。设置、规则与历史仍保存在本机数据库（默认 `%LOCALAPPDATA%\JAVCodePurifier\purifier.db`）。WebUI / CLI 版也可以在终端中运行 `JAV-Code-Purifier-Web-3.3.0-win64.exe plan "D:\Media"` 等子命令。
 
-> 当前只发布 Windows x64 版本。其他平台请使用下面的源码运行方式。
+> 同一版本也提供 Docker 镜像（`linux/amd64`、`linux/arm64`），见下面的「方式 B」。
 
-### 方式 B：从源码直接运行（无需安装）
+### 方式 B：Docker（NAS / Linux，WebUI + CLI + 后台同步）
+
+镜像位于 `ghcr.io/naomi032/jav-code-purifier:3.3.0`，包含 WebUI、CLI 与后台 `.strm` 同步监视器，不含 PyQt5 桌面 GUI。
+
+```bash
+docker pull ghcr.io/naomi032/jav-code-purifier:3.3.0
+```
+
+推荐使用仓库内的 [docker-compose.yml](docker-compose.yml)：复制 [.env.example](.env.example) 为 `.env`，填写 NAS 上真实的源 / 目标根路径，然后执行 `docker compose pull && docker compose up -d`，打开 `http://<NAS-IP>:8798/`。
+
+**关键规则**：源目录与目标目录在容器内必须保持与宿主机**相同的绝对路径**（例如都叫 `/vol1/1000/tools/...`）。`.strm` 写的是容器内源视频的绝对路径，只有这样 NAS 上的播放器才能直接打开。Compose 已按相同路径挂载；源默认只读，目标可写，数据库在 `./data`。
+
+- 默认发布 `0.0.0.0:8798`，只应放在可信局域网；应用没有登录页，**不要直接暴露公网**。需要域名 / 反向代理时设置 `JAVPURIFIER_ALLOWED_HOSTS`，远程访问建议加 VPN 或带认证的反代。
+- 按 IP 访问（如 `http://192.168.6.137:8798/`）可直接使用；默认 `PUID` / `PGID` 为 `1000`，应改为 NAS 上拥有媒体目录的用户，权限不允许时可设 `PUID=0`。
+- 容器内 CLI：`docker exec jav-code-purifier javpurifier sync list` 等；后台 watcher 随 Web 服务自动运行。
+
+完整部署、权限、网络与更新说明见 [docs/DOCKER.md](docs/DOCKER.md)。
+
+### 方式 C：从源码直接运行（无需安装）
 
 ```text
 Windows WebUI：          双击 run.cmd，或运行  run.cmd
@@ -107,7 +125,7 @@ python run.py serve --folder "L:\115\集散"
 > 并在首次读取时对“卷暂时未就绪”自动重试最多 3 次。如果仍提示该错误，请先在文件资源管理器中打开一次
 > 对应盘符、确认挂载完成，然后重试。
 
-### 方式 C：pip 安装
+### 方式 D：pip 安装
 
 ```bash
 python -m pip install -e .              # WebUI + CLI
@@ -253,7 +271,7 @@ python run.py sync remove 1                # 只删除映射配置，不删目�
 - **安全归类**：只接受已配置待归类目录的直属作品文件夹，或「演员目录 / 作品文件夹」两级的叶子作品文件夹；演员名和大类名必须是单个合法路径段；不覆盖任何已存在目标；跨卷移动直接拒绝而不是退化为部分复制；每次移动都能单独撤销。
 - **安全同步**：只读取源目录，只在目标映射根目录内写入；旧目标内容进回收站而非直接删除；空源自动保护、首次基线、稳定窗口与冲突计划拒绝共同避免 MDCx 写入中途或源盘未挂载时误操作。
 - **不联网**：WebUI、GUI 与 CLI 都不会发起出站网络请求；没有元数据刮削、遥测或更新检查。只有主动点击「本项目仓库」链接时才会用系统浏览器打开 GitHub。
-- **本机服务**：只绑定回环地址；`/api/*` 需要随机会话令牌；校验 `Host` 防 DNS 重绑定；带 CSP、`X-Frame-Options: DENY`、`nosniff`、`no-referrer`；不提供 CORS。
+- **本机服务**：默认只绑定回环地址；Docker / NAS 可显式远程监听，IP 直连自动允许、其他域名需白名单；`/api/*` 需要随机会话令牌；校验 `Host` 防 DNS 重绑定；带 CSP、`X-Frame-Options: DENY`、`nosniff`、`no-referrer`；不提供 CORS。
 - **旧版数据兼容**：当前 schema 为 v5（新增同步映射与运行记录表，以及此前的演员、别名、大类与归类移动表）；若检测到已废弃的 v3.0 MDCx 缓存表与设置项，会在打开数据库时自动清理，历史、规则与文件夹偏好保持不变。
 - **明确不做**：删除 / 提权 / 解压、下载或抓取海报、联网元数据刮削、自动写 NFO。WebUI 的预览与播放只针对本地已有媒体，且默认模糊。
 
@@ -283,7 +301,7 @@ src/javpurifier/
 │  ├─ app.py             PyQt5 主窗口与五个页面
 │  └─ theme.py           Crossbow 风格色板 / QSS / 字体加载
 ├─ __main__.py           CLI（serve / gui / plan / apply / undo / history / migrate / scratch / sync）
-tests/                   单元、API、迁移、演员识别、归类与同步测试（130 项）
+tests/                   单元、API、迁移、演员识别、归类与同步测试（133 项）
 scripts/                 check_views.mjs（视图冒烟）与 check_gui.py（PyQt5 离屏冒烟 / 截图）
 docs/                    架构、规则、迁移、更新日志与截图
 legacy/v1/               原始 v1 脚本（归档，不参与运行）
@@ -299,7 +317,7 @@ legacy/v1/               原始 v1 脚本（归档，不参与运行）
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-当前包含 **130 项**测试，覆盖规则幂等性与边界（含 FC2-PPV）、冲突 / 重复 / 手动覆盖、大小写重命名、历史与后进先出撤销、逐条撤销、旧数据库中的 MDCx 残留清理、隐藏 / 系统属性跳过（含递归目录中的系统文件名）、HTTP 令牌 / Host / 路径穿越 / CSP、两种旧版历史导入、乱序 / 别名 / 假名演员识别、演员目录优先的两级布局、归类移动与撤销、签名媒体地址与 Range 播放，以及 `.strm` 镜像、元数据复制、改名 / 删除 / 冲突清理、回收站、空源保护、基线、稳定窗口与自动监视器。
+当前包含 **133 项**测试，覆盖规则幂等性与边界（含 FC2-PPV）、冲突 / 重复 / 手动覆盖、大小写重命名、历史与后进先出撤销、逐条撤销、旧数据库中的 MDCx 残留清理、隐藏 / 系统属性跳过（含递归目录中的系统文件名）、HTTP 令牌 / Host / 路径穿越 / CSP、两种旧版历史导入、乱序 / 别名 / 假名演员识别、演员目录优先的两级布局、归类移动与撤销、签名媒体地址与 Range 播放，以及 `.strm` 镜像、元数据复制、改名 / 删除 / 冲突清理、回收站、空源保护、基线、稳定窗口与自动监视器，还有显式远程监听下的 Host 白名单。
 
 前端纯视图冒烟（需要 Node.js 18+）：
 
@@ -323,7 +341,7 @@ python scripts/check_gui.py --work .tmp/gui-smoke
 
 ## English
 
-JAV Code Purifier v3.3.0 is a local-first media filename organizer for Japanese video product codes. It ships a zero-build web UI (`python run.py`), an optional native PyQt5 desktop client (`python run.py gui`, requires PyQt5) and a scriptable CLI over one shared backend. The web/CLI core uses only the Python 3.9+ standard library. Renaming is preview-first, conflict-checked, recorded in SQLite and undoable as a batch or entry by entry. The Web UI includes the old Navigater actor-filing concept: work folders are classified by actor and category, with alias-aware order-independent name matching, safe folder moves, per-move undo, local hover previews / playback and default NSFW blur. The scanner handles both flat `inbox/work/video` and MDCx actor-first `inbox/actor/work/video` layouts; an actor folder name is used as recognition evidence. Hover previews behave like a short muted highlight reel: after a delay, playback starts mid-clip, loops a short segment and tracks progress. v3.3.0 adds an MDCx → `.strm` mirror sync flow: nested directory/structure changes are mirrored, metadata is copied verbatim, videos become `.strm` files pointing at the latest source paths, old target paths go to a retention trash directory, and automatic sync waits for a stable source snapshot after a successful manual baseline. The optional metadata-scraping experiment was removed completely; the app makes no outbound requests and ships no scraping UI or Python modules. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SCRATCH.md](docs/SCRATCH.md), [docs/SYNC.md](docs/SYNC.md) and [docs/RULES.md](docs/RULES.md). Test suite: 130 standard-library tests plus optional Node view smoke and PyQt5 offscreen smoke scripts.
+JAV Code Purifier v3.3.0 is a local-first media filename organizer for Japanese video product codes. It ships a zero-build web UI (`python run.py`), an optional native PyQt5 desktop client (`python run.py gui`, requires PyQt5) and a scriptable CLI over one shared backend. The web/CLI core uses only the Python 3.9+ standard library. Renaming is preview-first, conflict-checked, recorded in SQLite and undoable as a batch or entry by entry. The Web UI includes the old Navigater actor-filing concept: work folders are classified by actor and category, with alias-aware order-independent name matching, safe folder moves, per-move undo, local hover previews / playback and default NSFW blur. The scanner handles both flat `inbox/work/video` and MDCx actor-first `inbox/actor/work/video` layouts; an actor folder name is used as recognition evidence. Hover previews behave like a short muted highlight reel: after a delay, playback starts mid-clip, loops a short segment and tracks progress. v3.3.0 adds an MDCx → `.strm` mirror sync flow: nested directory/structure changes are mirrored, metadata is copied verbatim, videos become `.strm` files pointing at the latest source paths, old target paths go to a retention trash directory, and automatic sync waits for a stable source snapshot after a successful manual baseline. A multi-arch Docker image (`linux/amd64`, `linux/arm64`) with the web UI, CLI and background sync watcher is published at `ghcr.io/naomi032/jav-code-purifier:3.3.0`; the source and target roots can be bind-mounted at the same absolute path so generated `.strm` files stay valid on the NAS. The optional metadata-scraping experiment was removed completely; the app makes no outbound requests and ships no scraping UI or Python modules. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SCRATCH.md](docs/SCRATCH.md), [docs/SYNC.md](docs/SYNC.md), [docs/DOCKER.md](docs/DOCKER.md) and [docs/RULES.md](docs/RULES.md). Test suite: 133 standard-library tests plus optional Node view smoke and PyQt5 offscreen smoke scripts.
 
 ## License
 

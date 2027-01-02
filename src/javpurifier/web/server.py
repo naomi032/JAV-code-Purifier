@@ -1,11 +1,17 @@
-"""Local HTTP server for the SPA and JSON API.
+"""HTTP server for the SPA and JSON API.
 
 Security model
 --------------
-* Bind to loopback only; reject non-loopback ``Host`` headers (DNS rebinding).
+* Bind to loopback by default. Docker / NAS deployments must explicitly pass
+  a non-loopback --host (0.0.0.0). In that mode IP-literal ``Host`` headers
+  are accepted, and additional DNS names must be allow-listed explicitly;
+  arbitrary hostnames are still rejected to limit DNS rebinding.
 * A random per-process token is embedded in the served HTML (as a meta tag)
   and must be sent in ``X-Purifier-Token`` for every ``/api/*`` request. It is
   never served from a standalone script URL that another page could include.
+  This token is not user authentication: anyone who can load the page receives
+  it. Remote deployments should stay on a trusted LAN / behind an authenticated
+  reverse proxy or VPN.
 * Static files are served from the package's ``static`` directory only.
 * A restrictive Content-Security-Policy is sent with every response; the SPA
   makes no external network requests at all.
@@ -16,6 +22,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import mimetypes
 import os
@@ -29,7 +36,7 @@ import traceback
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .. import APP_NAME, __version__
@@ -48,6 +55,46 @@ from ..sync.service import SyncService, SyncWatcher
 
 MAX_BODY_BYTES = 4 * 1024 * 1024
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _normalize_host(value: str) -> str:
+    """Return a lowercase hostname without brackets, port, or trailing dot."""
+
+    host = str(value or "").strip().lower()
+    if not host:
+        return ""
+    if host.startswith("["):
+        host = host[1:].split("]", 1)[0]
+    elif host.count(":") == 1:
+        name, port = host.rsplit(":", 1)
+        if port.isdigit():
+            host = name
+    return host.rstrip(".")
+
+
+def _ip_address(host: str):
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        return None
+
+
+def is_loopback_host(host: str) -> bool:
+    hostname = _normalize_host(host)
+    if hostname in LOOPBACK_HOSTS:
+        return True
+    address = _ip_address(hostname)
+    return bool(address is not None and address.is_loopback)
+
+
+def normalize_allowed_hosts(values: Iterable[str]) -> set:
+    allowed = set()
+    for value in values or ():
+        for part in str(value).split(","):
+            hostname = _normalize_host(part)
+            if hostname:
+                allowed.add(hostname)
+    return allowed
 
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -98,9 +145,18 @@ class ApiError(Exception):
 
 
 class ServerState:
-    def __init__(self, store: Store, token: str, watch_sync: bool = True):
+    def __init__(
+        self,
+        store: Store,
+        token: str,
+        watch_sync: bool = True,
+        allowed_hosts: Iterable[str] = (),
+        allow_remote_ip_hosts: bool = False,
+    ):
         self.store = store
         self.token = token
+        self.allowed_hosts = normalize_allowed_hosts(allowed_hosts)
+        self.allow_remote_ip_hosts = allow_remote_ip_hosts
         self.media_secret = secrets.token_bytes(32)
         self.static_dir = Path(__file__).resolve().parent / "static"
         self.sync_service = SyncService(store)
@@ -145,11 +201,22 @@ def create_server(
     port: int = 0,
     *,
     watch_sync: bool = True,
+    allowed_hosts: Iterable[str] = (),
 ) -> PurifierHTTPServer:
-    if host not in LOOPBACK_HOSTS:
-        raise ValueError("出于安全考虑，服务只允许绑定到本机回环地址 (127.0.0.1 / localhost)")
-    state = ServerState(store, secrets.token_urlsafe(32), watch_sync=watch_sync)
-    return PurifierHTTPServer((host, int(port)), PurifierRequestHandler, state)
+    bind_host = str(host or "").strip()
+    if bind_host.startswith("[") and bind_host.endswith("]"):
+        bind_host = bind_host[1:-1]
+    bind_host = bind_host.lower()
+    if bind_host not in LOOPBACK_HOSTS and _ip_address(bind_host) is None:
+        raise ValueError("监听地址必须是 IP 地址或 localhost（例如 127.0.0.1 或 0.0.0.0）")
+    state = ServerState(
+        store,
+        secrets.token_urlsafe(32),
+        watch_sync=watch_sync,
+        allowed_hosts=allowed_hosts,
+        allow_remote_ip_hosts=not is_loopback_host(bind_host),
+    )
+    return PurifierHTTPServer((bind_host, int(port)), PurifierRequestHandler, state)
 
 
 # ---------------------------------------------------------------------------
@@ -299,11 +366,14 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
         host_header = (self.headers.get("Host") or "").strip().lower()
         if not host_header:
             return False
-        if host_header.startswith("["):
-            hostname = host_header[1:].split("]", 1)[0]
-        else:
-            hostname = host_header.rsplit(":", 1)[0]
-        return hostname in LOOPBACK_HOSTS
+        hostname = _normalize_host(host_header)
+        if not hostname:
+            return False
+        if is_loopback_host(hostname):
+            return True
+        if hostname in self.state.allowed_hosts:
+            return True
+        return bool(self.state.allow_remote_ip_hosts and _ip_address(hostname) is not None)
 
     def _require_token(self) -> None:
         provided = self.headers.get("X-Purifier-Token") or ""
@@ -382,7 +452,7 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
     def _handle(self, method: str) -> None:
         try:
             if not self._host_allowed():
-                raise ApiError(403, "bad_host", "仅允许通过本机回环地址访问")
+                raise ApiError(403, "bad_host", "Host 不在允许列表中（仅允许回环地址、IP 字面量或显式白名单域名）")
             self._dispatch(method)
         except ApiError as error:
             self._send_api_error(error)
@@ -881,16 +951,27 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
             store.set_setting("last_folder", body["last_folder"][:4096])
         return self._send_json({"settings": store.export_settings(), "defaults": Options().to_dict()})
 
-def run_server(store: Store, host: str = "127.0.0.1", port: int = 0, open_browser: bool = True) -> int:
-    """Run the local server until interrupted. Returns a process exit code."""
+def run_server(
+    store: Store,
+    host: str = "127.0.0.1",
+    port: int = 0,
+    open_browser: bool = True,
+    allowed_hosts: Iterable[str] = (),
+) -> int:
+    """Run the server until interrupted. Returns a process exit code."""
 
-    httpd = create_server(store, host, port)
+    httpd = create_server(store, host, port, allowed_hosts=allowed_hosts)
     actual_host, actual_port = httpd.server_address[0], httpd.server_address[1]
-    url = f"http://{actual_host}:{actual_port}/"
+    display_host = "127.0.0.1" if actual_host in {"0.0.0.0", "::"} else actual_host
+    if ":" in display_host and not display_host.startswith("["):
+        display_host = f"[{display_host}]"
+    url = f"http://{display_host}:{actual_port}/"
     print("")
     print("  JAV Code Purifier 已启动")
     print(f"  在浏览器中打开: {url}")
     print("  数据全部保存在本机；按 Ctrl+C 停止服务。")
+    if not is_loopback_host(host):
+        print("  提示: 服务正在监听网络地址；请仅在可信局域网使用，或放在带认证的反向代理 / VPN 后面。")
     print("")
     if open_browser:
         threading.Timer(0.4, lambda: webbrowser.open(url)).start()

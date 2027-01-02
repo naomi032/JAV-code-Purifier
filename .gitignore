@@ -24,6 +24,8 @@ htmlcov/
 *.db-wal
 *.db-shm
 *.log
+.env
+data/
 config.ini
 state.json
 history.json
