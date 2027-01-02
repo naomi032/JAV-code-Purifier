@@ -68,3 +68,26 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Smoke-test the published image
+        env:
+          IMAGE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          IMAGE="ghcr.io/${{ github.repository_owner }}/jav-code-purifier:${IMAGE_VERSION}"
+          docker run --rm "$IMAGE" javpurifier --version
+          docker rm -f purifier-smoke >/dev/null 2>&1 || true
+          docker run -d --name purifier-smoke -p 8798:8798 "$IMAGE"
+          cleanup() { docker rm -f purifier-smoke >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8798/ >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8798/ > /tmp/purifier-index.html
+          grep -q 'purifier-token' /tmp/purifier-index.html
+          TOKEN=$(sed -n 's/.*name="purifier-token" content="\([^"]*\)".*/\1/p' /tmp/purifier-index.html)
+          test -n "$TOKEN"
+          curl -fsS -H "X-Purifier-Token: $TOKEN" http://127.0.0.1:8798/api/sync/state | grep -q '"mappings"'
+          docker exec purifier-smoke javpurifier --version
