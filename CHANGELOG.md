@@ -2,6 +2,31 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本遵循语义化版本。
 
+## [3.3.0] — 2027-01-02
+
+### Added
+
+- **Windows 发布资源**：构建并发布 v3.3.0 的桌面 GUI 便携版 zip、WebUI / CLI 便携版 zip、两个单文件 exe 与 `SHA256SUMS.txt`；打包脚本写入 `3.3.0` 文件版本资源。
+- **MDCx 源目录 → `.strm` 目标镜像同步**：新增 `sync/` 引擎与 WebUI「同步」页。按源根 → 目标根的相对路径镜像目录结构，NFO、海报、封面、字幕及其他普通文件原样复制；视频不复制，而是生成同名 `.strm` 文件，内容为最新源视频的绝对路径（UTF-8，一行）。
+- **手动与自动触发**：支持「预览并同步」、手动执行、`sync notify` 完成信号和后台 `SyncWatcher`。自动模式在源文件树变化后等待每个映射配置的稳定窗口（默认 20 秒，可调），期间任何新写入或改名都会重新计时；首次使用必须先手动成功同步一次建立基线，**仅首次观察到映射时永不自动清理目标**。服务重启后会对比上次成功哈希，自动补偿停机期间已完成的变化。
+- **清理与回收站**：目标中不存在于源快照的文件、文件夹、旧 `.strm` 和类型冲突项不会直接删除，而是移动到目标根下的 `.purifier-sync-trash/<UTC时间-随机>/trash/原相对路径`；默认保留 30 天后自动清理旧批次。改名表现为新路径原子写入 + 旧路径进回收站，避免残留与死链。
+- **误操作保护**：源 / 目标必须是已存在目录且不能相同或互相包含；目标根缺失时不会自动创建（防止在未挂载路径上写入）；目标中的符号链接 / 联接不跟随，位于期望路径或被期望路径经过时先整体移入回收站；空源且目标非空时自动同步跳过并标记 `blocked`，必须人工带 `--confirm-empty-source` 强制；源视频与同名元数据映射冲突（如 `A.mp4` + `A.mkv`）直接拒绝并报告。
+- **MDCx 行为识别策略**：不依赖特定版本的中文日志或进程名，而是以源目录文件树（路径、大小、mtime）的稳定快照判断 MDCx 写入是否结束；忽略 `.tmp/.part/.crdownload` 等未完成文件、隐藏条目与系统文件名。外部调度器也可在 MDCx 退出后调用 `POST /api/sync/notify` 或 `javpurifier sync notify <id>` 精确触发。
+- **API / CLI**：新增 `/api/sync/state`、映射 CRUD、`/plan`、`/run`、`/notify`；CLI 新增 `sync list / add / set / preview / run / notify / remove`，支持 `--json` 与稳定窗口配置。
+- **WebUI 同步页**：新增路径映射表单、浏览文件夹、映射状态、自动 / 启用开关、稳定等待编辑、只读计划弹窗、写入 / 回收明细、空源强制确认、最近运行记录与后台监视器状态；导航增至 7 项。
+
+### Changed
+
+- **数据库 schema v5**：新增 `sync_mappings` 与 `sync_runs`，保存源 / 目标根、自动与启用开关、稳定窗口、状态、上次成功源哈希、最近检查 / 同步 / 错误和运行历史；旧数据库打开时原地新增表，原有设置、规则、历史与演员归类数据不变。
+- **服务器生命周期**：`create_server(..., watch_sync=True)` 默认启动守护式同步监视器，`server_close()` 时停止；可用 `JAVPURIFIER_SYNC_POLL_SECONDS` 调整后台轮询间隔（默认 5 秒）。
+- **安全性边界说明**：本功能只在源目录读取、只在目标映射根内写入；不会修改 MDCx 的配置、日志或数据库，也不调用或嵌入 MDCx 代码。
+
+### Tests
+
+- 标准库测试增至 **130 项**：新增 `tests/test_sync.py`（镜像、`.strm` 内容、改名 / 删除 / 类型冲突、空源保护、临时文件忽略、冲突目标、陈旧计划、回收站保留、停用映射、基线、稳定窗口重置、重启补偿、自动空源阻止）与 `tests/test_sync_api.py`（配置 CRUD、预览 / 执行、手动清理、强制空源、完成信号、校验与错误状态）。
+- 视图冒烟增至 **56 种**状态，新增同步空态、基线、运行中 / 错误、计划弹窗、空源阻止与删除确认。
+- 在本地 Chrome + 真实后台服务验证：添加映射、预览计划、手动建立基线、添加源文件后由后台监视器在稳定窗口后自动同步到 `.strm` 目标，页面无应用错误。
+
 ## [3.2.0] — 2027-01-02
 
 ### Added
@@ -160,6 +185,7 @@
 - 数据格式：v2 使用独立 SQLite 数据库；v1 的 JSON 文件只在显式迁移时被读取，不会被修改。
 - 旧版历史不可撤销；行为差异见 [docs/MIGRATION.md](docs/MIGRATION.md)。
 
+[3.3.0]: https://github.com/naomi032/JAV-code-Purifier/releases/tag/v3.3.0
 [3.2.0]: https://github.com/naomi032/JAV-code-Purifier/releases/tag/v3.2.0
 [3.1.1]: https://github.com/naomi032/JAV-code-Purifier/releases/tag/v3.1.1
 [3.1.0]: https://github.com/naomi032/JAV-code-Purifier/releases/tag/v3.1.0

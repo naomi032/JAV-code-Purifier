@@ -9,11 +9,13 @@
 import { icon } from './icons.js';
 import { diffSegments, esc, fmtBytes, fmtTime, reasonLabel } from './util.js';
 import { renderScratchModal, renderScratchPage } from './scratch.js';
+import { renderSyncModal, renderSyncPage } from './sync.js';
 
 export const NAV = [
   { key: 'overview', label: '概览', icon: 'home' },
   { key: 'workbench', label: '整理', icon: 'layers' },
   { key: 'scratch', label: '演员', icon: 'users' },
+  { key: 'sync', label: '同步', icon: 'sync' },
   { key: 'history', label: '历史', icon: 'history' },
   { key: 'rules', label: '规则', icon: 'sliders' },
   { key: 'settings', label: '设置', icon: 'settings' },
@@ -113,6 +115,7 @@ export function renderShell(state) {
   if (route === 'overview') viewHtml = renderOverview(state);
   else if (route === 'workbench') viewHtml = renderWorkbench(state);
   else if (route === 'scratch') viewHtml = renderScratchPage(state);
+  else if (route === 'sync') viewHtml = renderSyncPage(state);
   else if (route === 'history') viewHtml = renderHistory(state);
   else if (route === 'rules') viewHtml = renderRules(state);
   else if (route === 'settings') viewHtml = renderSettings(state);
@@ -141,7 +144,7 @@ export function renderShell(state) {
           <span class="sep">·</span> 仅监听 127.0.0.1
           <span class="sep">·</span> 数据仅存本机
         </span>
-        <span class="status-right">版本 ${esc(state.boot?.version || '3.2.0')} <span class="sep">·</span> JAV Code Purifier</span>
+        <span class="status-right">版本 ${esc(state.boot?.version || '3.3.0')} <span class="sep">·</span> JAV Code Purifier</span>
       </footer>
     </div>
     ${renderModal(state)}
@@ -894,6 +897,7 @@ export function renderModal(state) {
   const modal = state.modal;
   if (!modal) return '';
   if (String(modal.type || '').startsWith('scratch-')) return renderScratchModal(state);
+  if (String(modal.type || '').startsWith('sync-')) return renderSyncModal(state);
   let title = '';
   let body = '';
   let footer = '';

@@ -8,7 +8,7 @@ mkdirSync(outDir, { recursive: true });
 
 const options = { clean_prefix: true, remove_hhb: true, pad_digits: true, clean_decorations: true };
 const boot = {
-  app: 'JAV Code Purifier', version: '3.2.0', data_dir: 'C:/Users/Administrator/AppData/Local/JAVCodePurifier',
+  app: 'JAV Code Purifier', version: '3.3.0', data_dir: 'C:/Users/Administrator/AppData/Local/JAVCodePurifier',
   db_path: 'C:/Users/Administrator/AppData/Local/JAVCodePurifier/purifier.db',
 };
 function makeState(patch = {}) {
@@ -25,6 +25,11 @@ function makeState(patch = {}) {
       configDraft: { library_root: '', inbox_path: '' }, editingConfig: false, configBusy: false,
       drafts: {}, revealed: new Set(), revealAll: false, modalRevealed: false, busy: false, hoverId: null,
       aliasForm: { actor: '', alias: '', category: '' }, categoryForm: '',
+    },
+    sync: {
+      loaded: false, loading: false, state: null, error: null,
+      form: { name: '', source_path: '', target_path: '', settle_seconds: 20, auto_sync: true, enabled: true },
+      settles: {}, busy: false,
     },
     rulesForm: { kind: 'replace', find: '', replace: '' },
     tester: { input: 'hhd800.com@SSIS00123.chs.srt', result: null, loading: false },
@@ -136,6 +141,45 @@ const defaultScratchState = {
   aliasForm: { actor: '', alias: '', category: '' }, categoryForm: '',
 };
 
+const syncMapping = {
+  id: 1, name: '115 主库 → adult', source_path: '/vol1/1000/tools/cd2/media/CloudDrive/115/cloud/verified',
+  target_path: '/vol1/1000/tools/SA/adult/verified', enabled: true, auto_sync: true, settle_seconds: 20,
+  status: 'idle', last_source_hash: 'abcdef0123456789', last_sync_at: '2026-01-02T02:20:00+00:00',
+  last_check_at: '2026-01-02T02:21:00+00:00', last_error: '', last_run_id: 28,
+  created_at: '2026-01-01T00:00:00+00:00', updated_at: '2026-01-02T02:20:00+00:00',
+};
+const syncRun = {
+  id: 28, mapping_id: 1, trigger: 'auto', status: 'succeeded', started_at: '2026-01-02T02:20:00+00:00',
+  finished_at: '2026-01-02T02:20:03+00:00', source_hash: 'abcdef0123456789',
+  counts: { dirs_create: 1, copy_create: 3, copy_update: 1, strm_create: 1, strm_update: 2, files_unchanged: 20, removed_files: 2, removed_dirs: 1, conflict_roots: 0, cleanup_roots: 2, total_changes: 8 },
+  error: '', trashed: 2,
+};
+const syncState = {
+  mappings: [syncMapping], runs: [syncRun],
+  defaults: { settle_seconds: 20, enabled: true, auto_sync: true, retention_days: 30, trash_dir: '.purifier-sync-trash' },
+  watcher: { running: true, poll_seconds: 5 },
+};
+const syncPlan = {
+  mapping_id: 1, source: syncMapping.source_path, target: syncMapping.target_path, source_hash: 'newhash',
+  counts: { dirs_create: 1, copy_create: 3, copy_update: 1, strm_create: 1, strm_update: 2, files_unchanged: 20, removed_files: 2, removed_dirs: 1, conflict_roots: 0, cleanup_roots: 2, total_changes: 8 },
+  writes: [
+    { action: 'update', kind: 'strm', target: '妻之味/水户香奈/JUL-731/JUL-731.strm', source: '妻之味/水户香奈/JUL-731/JUL-731.mp4' },
+    { action: 'update', kind: 'copy', target: '妻之味/水户香奈/JUL-731/JUL-731.nfo', source: '妻之味/水户香奈/JUL-731/JUL-731.nfo' },
+    { action: 'create', kind: 'copy', target: '妻之味/水户香奈/JUL-731/cover.jpg', source: '妻之味/水户香奈/JUL-731/cover.jpg' },
+  ],
+  removals: [
+    { path: '妻之味/水户香奈/JUL-731 旧文件夹', reason: 'extra', kind: 'target_extra' },
+    { path: '妻之味/水户香奈/JUL-731 旧文件夹/old.strm', reason: 'extra', kind: 'target_extra' },
+  ],
+  source_empty: false, empty_source_blocked: false, blocked: false,
+  writes_truncated: false, removals_truncated: false, generated_at: '2026-01-02T02:30:00+00:00',
+};
+const defaultSyncState = {
+  loaded: true, loading: false, state: syncState, error: null,
+  form: { name: '', source_path: '', target_path: '', settle_seconds: 20, auto_sync: true, enabled: true },
+  settles: {}, busy: false,
+};
+
 const cases = {
   'overview-empty': { route: 'overview', folder: '', plan: null },
   'overview-loaded': { route: 'overview', folder: 'D:\\Media\\Library', plan, history: historyBatches },
@@ -185,6 +229,14 @@ const cases = {
   'scratch-modal-image': { route: 'scratch', scratch: defaultScratchState, modal: { type: 'scratch-image', itemId: scratchItem.id } },
   'scratch-modal-undo': { route: 'scratch', scratch: defaultScratchState, modal: { type: 'scratch-undo-confirm', moveId: 8 } },
   'modal-undo-entry': { route: 'history', history: historyBatches, modal: { type: 'undo-entry-confirm', batchId: 12, entryId: 1, source: 'SSIS00123.mp4', target: 'SSIS-123.mp4' } },
+  'sync-loading': { route: 'sync', sync: { ...defaultSyncState, state: null } },
+  'sync-empty': { route: 'sync', sync: { ...defaultSyncState, state: { ...syncState, mappings: [], runs: [] } } },
+  'sync-configured': { route: 'sync', sync: defaultSyncState },
+  'sync-baseline': { route: 'sync', sync: { ...defaultSyncState, state: { ...syncState, mappings: [{ ...syncMapping, status: 'baseline_required', last_source_hash: '', last_sync_at: null, last_check_at: '2026-01-02T02:21:00+00:00' }] } } },
+  'sync-error': { route: 'sync', sync: { ...defaultSyncState, state: { ...syncState, mappings: [{ ...syncMapping, status: 'error', last_error: '目标目录不可用' }] } } },
+  'sync-modal-plan': { route: 'sync', sync: defaultSyncState, modal: { type: 'sync-plan', mappingId: 1, plan: syncPlan } },
+  'sync-modal-blocked': { route: 'sync', sync: defaultSyncState, modal: { type: 'sync-plan', mappingId: 1, plan: { ...syncPlan, source_empty: true, empty_source_blocked: true, blocked: true, counts: { ...syncPlan.counts, total_changes: 0, writes: 0 } } } },
+  'sync-modal-delete': { route: 'sync', sync: defaultSyncState, modal: { type: 'sync-delete-confirm', mappingId: 1 } },
 };
 
 let failed = 0;

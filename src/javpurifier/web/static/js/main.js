@@ -49,6 +49,22 @@ const state = {
     aliasForm: { actor: '', alias: '', category: '' },
     categoryForm: '',
   },
+  sync: {
+    loaded: false,
+    loading: false,
+    state: null,
+    error: null,
+    form: {
+      name: '',
+      source_path: '',
+      target_path: '',
+      settle_seconds: 20,
+      auto_sync: true,
+      enabled: true,
+    },
+    settles: {},
+    busy: false,
+  },
   rulesForm: { kind: 'replace', find: '', replace: '' },
   tester: { input: 'hhd800.com@SSIS00123.chs.srt', result: null, loading: false },
   migrate: { path: '', busy: false, result: null, error: null },
@@ -1003,6 +1019,179 @@ function handlePointerOut(event) {
 }
 
 // ---------------------------------------------------------------------------
+// MDCx → .strm sync
+// ---------------------------------------------------------------------------
+
+async function loadSync() {
+  const s = state.sync;
+  if (s.loading) return;
+  s.loading = true;
+  s.error = null;
+  if (state.route === 'sync') render();
+  try {
+    const data = await api('/api/sync/state');
+    s.state = data;
+    s.loaded = true;
+    s.loading = false;
+    if (!s.form.settle_seconds && data.defaults?.settle_seconds) {
+      s.form.settle_seconds = data.defaults.settle_seconds;
+    }
+    if (state.route === 'sync') render();
+  } catch (error) {
+    s.loading = false;
+    s.error = error.message;
+    if (state.route === 'sync') render();
+  }
+}
+
+async function addSyncMapping() {
+  const s = state.sync;
+  if (s.busy) return;
+  const form = s.form;
+  if (!String(form.source_path || '').trim() || !String(form.target_path || '').trim()) {
+    toast('请填写源目录和目标 .strm 目录', 'warn');
+    return;
+  }
+  const settle = Number(form.settle_seconds);
+  if (!Number.isInteger(settle) || settle < 1 || settle > 3600) {
+    toast('稳定等待时间必须是 1–3600 的整数秒', 'warn');
+    return;
+  }
+  s.busy = true;
+  render();
+  try {
+    const data = await api('/api/sync/mappings', {
+      method: 'POST',
+      body: {
+        name: String(form.name || '').trim(),
+        source_path: String(form.source_path).trim(),
+        target_path: String(form.target_path).trim(),
+        settle_seconds: settle,
+        auto_sync: Boolean(form.auto_sync),
+        enabled: Boolean(form.enabled),
+      },
+    });
+    s.busy = false;
+    s.state = data.state;
+    s.form = {
+      name: '',
+      source_path: '',
+      target_path: '',
+      settle_seconds: settle,
+      auto_sync: true,
+      enabled: true,
+    };
+    render();
+    toast('映射已添加；请先「预览并同步」一次建立基线', 'ok');
+  } catch (error) {
+    s.busy = false;
+    render();
+    toastError(error);
+  }
+}
+
+async function updateSyncMapping(id, patch, successMessage = '') {
+  const s = state.sync;
+  try {
+    const data = await api(`/api/sync/mappings/${Number(id)}`, { method: 'PATCH', body: patch });
+    s.state = data.state;
+    render();
+    if (successMessage) toast(successMessage, 'ok');
+  } catch (error) {
+    render();
+    toastError(error);
+  }
+}
+
+async function saveSyncSettle(id) {
+  const mapping = (state.sync.state?.mappings || []).find((item) => item.id === Number(id));
+  const value = Number(state.sync.settles?.[id] ?? mapping?.settle_seconds);
+  if (!Number.isInteger(value) || value < 1 || value > 3600) {
+    toast('稳定等待时间必须是 1–3600 的整数秒', 'warn');
+    return;
+  }
+  try {
+    const data = await api(`/api/sync/mappings/${Number(id)}`, {
+      method: 'PATCH',
+      body: { settle_seconds: value },
+    });
+    state.sync.state = data.state;
+    delete state.sync.settles[id];
+    render();
+    toast('稳定等待时间已更新', 'ok');
+  } catch (error) {
+    toastError(error);
+  }
+}
+
+async function previewSyncMapping(id) {
+  const s = state.sync;
+  if (s.busy) return;
+  s.busy = true;
+  render();
+  try {
+    const data = await api(`/api/sync/mappings/${Number(id)}/plan`, { method: 'POST', body: {} });
+    s.busy = false;
+    s.state = data.state;
+    state.modal = { type: 'sync-plan', mappingId: Number(id), plan: data.plan };
+    render();
+  } catch (error) {
+    s.busy = false;
+    render();
+    toastError(error);
+  }
+}
+
+async function confirmSyncRun(id, forceEmpty = false) {
+  const s = state.sync;
+  if (s.busy) return;
+  s.busy = true;
+  render();
+  try {
+    const data = await api(`/api/sync/mappings/${Number(id)}/run`, {
+      method: 'POST',
+      body: { confirm_empty_source: Boolean(forceEmpty) },
+    });
+    s.busy = false;
+    s.state = data.state;
+    state.modal = null;
+    render();
+    if (data.result.status === 'succeeded') {
+      toast(`同步完成：写入 ${data.result.writes} 项，旧路径已进入回收站`, 'ok');
+    } else if (data.result.status === 'blocked') {
+      toast(data.result.message || '源目录为空，同步被阻止', 'warn');
+    } else {
+      toast('同步未完成，请查看同步记录', 'warn');
+    }
+  } catch (error) {
+    s.busy = false;
+    state.modal = null;
+    render();
+    toastError(error);
+  }
+}
+
+async function deleteSyncMapping(id) {
+  const s = state.sync;
+  if (s.busy) return;
+  s.busy = true;
+  render();
+  try {
+    const data = await api(`/api/sync/mappings/${Number(id)}/delete`, { method: 'POST', body: {} });
+    s.busy = false;
+    s.state = data.state;
+    state.modal = null;
+    render();
+    toast('同步映射已删除，源目录与目标内容保持不变', 'ok');
+  } catch (error) {
+    s.busy = false;
+    state.modal = null;
+    render();
+    toastError(error);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Folder picker
 // ---------------------------------------------------------------------------
 
@@ -1011,6 +1200,8 @@ async function openPicker(target = 'folder') {
   let initial = state.folder || state.settings.last_folder || '';
   if (target === 'scratch-library') initial = scratchDraft.library_root || '';
   else if (target === 'scratch-inbox') initial = scratchDraft.inbox_path || '';
+  else if (target === 'sync-source') initial = state.sync.form?.source_path || '';
+  else if (target === 'sync-target') initial = state.sync.form?.target_path || '';
   state.picker = {
     data: null,
     roots: [],
@@ -1205,7 +1396,7 @@ function applyTheme(pref) {
 
 function routeFromHash() {
   const hash = location.hash.replace(/^#\/?/, '');
-  return ['overview', 'workbench', 'scratch', 'history', 'rules', 'settings'].includes(hash) ? hash : 'overview';
+  return ['overview', 'workbench', 'scratch', 'sync', 'history', 'rules', 'settings'].includes(hash) ? hash : 'overview';
 }
 
 function handleRouteChange() {
@@ -1225,6 +1416,12 @@ function handleRouteChange() {
   state.picker = null;
   if (next === 'history') {
     loadHistory();
+  } else if (next === 'sync') {
+    if (!state.sync.loaded) loadSync();
+    else {
+      render();
+      loadSync();
+    }
   } else if (next === 'scratch') {
     if (!state.scratch.loaded) loadScratch();
     else if (state.scratch.state?.configured && !state.scratch.scan) {
@@ -1357,6 +1554,40 @@ function handleClick(event) {
         api('/api/open-folder', { method: 'POST', body: { path: button.dataset.path } }).catch(toastError);
       }
       break;
+    case 'sync-browse':
+      openPicker(button.dataset.field === 'source' ? 'sync-source' : 'sync-target');
+      break;
+    case 'sync-add':
+      addSyncMapping();
+      break;
+    case 'sync-refresh':
+      loadSync();
+      break;
+    case 'sync-dismiss-error':
+      state.sync.error = null;
+      render();
+      break;
+    case 'sync-preview':
+      previewSyncMapping(button.dataset.id);
+      break;
+    case 'sync-confirm-run':
+      confirmSyncRun(button.dataset.id, button.dataset.force === '1');
+      break;
+    case 'sync-delete':
+      state.modal = { type: 'sync-delete-confirm', mappingId: Number(button.dataset.id) };
+      render();
+      break;
+    case 'sync-confirm-delete':
+      deleteSyncMapping(button.dataset.id);
+      break;
+    case 'sync-save-settle':
+      saveSyncSettle(Number(button.dataset.id));
+      break;
+    case 'sync-open-folder':
+      if (button.dataset.path) {
+        api('/api/open-folder', { method: 'POST', body: { path: button.dataset.path } }).catch(toastError);
+      }
+      break;
     case 'refresh-preview':
       preview();
       break;
@@ -1477,6 +1708,13 @@ function handleClick(event) {
           };
           state.picker = null;
           render();
+        } else if (target === 'sync-source' || target === 'sync-target') {
+          state.sync.form = {
+            ...(state.sync.form || {}),
+            [target === 'sync-source' ? 'source_path' : 'target_path']: path,
+          };
+          state.picker = null;
+          render();
         } else {
           selectFolder(path);
         }
@@ -1539,6 +1777,12 @@ function handleChange(event) {
     toggleAllVisible(target.checked);
   } else if (action === 'scratch-setting' && target instanceof HTMLInputElement) {
     saveScratchSetting(target.dataset.key, target.checked);
+  } else if (action === 'sync-toggle' && target instanceof HTMLInputElement) {
+    updateSyncMapping(target.dataset.id, { [target.dataset.key]: target.checked });
+  } else if (action === 'sync-form-flag' && target instanceof HTMLInputElement) {
+    if (state.sync.form && target.dataset.key) {
+      state.sync.form[target.dataset.key] = target.checked;
+    }
   } else if (action === 'scratch-category' && target instanceof HTMLSelectElement) {
     const id = target.dataset.workId;
     if (id) {
@@ -1625,6 +1869,17 @@ function handleInput(event) {
     state.scratch.aliasForm.alias = target.value;
   } else if (kind === 'scratch-category-name') {
     state.scratch.categoryForm = target.value;
+  } else if (kind === 'sync-form-name') {
+    state.sync.form.name = target.value;
+  } else if (kind === 'sync-form-source') {
+    state.sync.form.source_path = target.value;
+  } else if (kind === 'sync-form-target') {
+    state.sync.form.target_path = target.value;
+  } else if (kind === 'sync-form-settle') {
+    state.sync.form.settle_seconds = target.value;
+  } else if (kind === 'sync-mapping-settle') {
+    const id = target.dataset.id;
+    if (id) state.sync.settles[id] = target.value;
   } else if (kind === 'rule-find') {
     state.rulesForm.find = target.value;
   } else if (kind === 'rule-replace') {
@@ -1702,6 +1957,11 @@ function handleKeydown(event) {
       addScratchCategory();
       return;
     }
+    if (['sync-form-name', 'sync-form-source', 'sync-form-target', 'sync-form-settle'].includes(inputKind)) {
+      event.preventDefault();
+      addSyncMapping();
+      return;
+    }
   }
 
   const mod = event.ctrlKey || event.metaKey;
@@ -1737,6 +1997,7 @@ async function init() {
     state.folder = boot.settings.last_folder || '';
     render();
     if (state.route === 'scratch') loadScratch();
+    else if (state.route === 'sync') loadSync();
     else if (state.folder) preview();
     loadHistory(true);
   } catch (error) {

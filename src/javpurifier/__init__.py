@@ -1,6 +1,6 @@
 """JAV Code Purifier — local-first media filename organizer."""
 
-__version__ = "3.2.0"
+__version__ = "3.3.0"
 APP_NAME = "JAV Code Purifier"
 
 __all__ = ["__version__", "APP_NAME"]

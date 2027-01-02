@@ -20,7 +20,7 @@ from typing import Any, Dict, Iterable, List, Optional, Union
 
 from ..core.models import BatchSummary, CustomRule, Options, normalize_custom_rules
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SETTING_KEYS = ("options", "last_folder", "scope", "recursive", "legacy_imports", "scratch")
 
@@ -109,6 +109,41 @@ CREATE TABLE IF NOT EXISTS scratch_moves (
 );
 
 CREATE INDEX IF NOT EXISTS idx_scratch_moves_state ON scratch_moves(state, id);
+
+-- MDCx → .strm target mirror mappings and run history.
+CREATE TABLE IF NOT EXISTS sync_mappings (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    name             TEXT NOT NULL,
+    source_path      TEXT NOT NULL,
+    target_path      TEXT NOT NULL,
+    enabled          INTEGER NOT NULL DEFAULT 1,
+    auto_sync        INTEGER NOT NULL DEFAULT 1,
+    settle_seconds   INTEGER NOT NULL DEFAULT 20,
+    status           TEXT NOT NULL DEFAULT 'baseline_required',
+    last_source_hash TEXT NOT NULL DEFAULT '',
+    last_sync_at     TEXT,
+    last_check_at    TEXT,
+    last_error       TEXT NOT NULL DEFAULT '',
+    last_run_id      INTEGER,
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL,
+    UNIQUE(source_path, target_path)
+);
+
+CREATE TABLE IF NOT EXISTS sync_runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    mapping_id  INTEGER NOT NULL REFERENCES sync_mappings(id) ON DELETE CASCADE,
+    trigger     TEXT NOT NULL,
+    status      TEXT NOT NULL,
+    started_at  TEXT NOT NULL,
+    finished_at TEXT,
+    source_hash TEXT NOT NULL DEFAULT '',
+    counts_json TEXT NOT NULL DEFAULT '{}',
+    error       TEXT NOT NULL DEFAULT '',
+    trashed     INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_runs_mapping ON sync_runs(mapping_id, id);
 """
 
 
@@ -578,6 +613,197 @@ class Store:
             )
             connection.commit()
             return cursor.rowcount > 0
+
+    # ------------------------------------------------------------------ sync
+    def _sync_mapping_dict(self, row: sqlite3.Row) -> Dict[str, Any]:
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "source_path": row["source_path"],
+            "target_path": row["target_path"],
+            "enabled": bool(row["enabled"]),
+            "auto_sync": bool(row["auto_sync"]),
+            "settle_seconds": int(row["settle_seconds"]),
+            "status": row["status"],
+            "last_source_hash": row["last_source_hash"] or "",
+            "last_sync_at": row["last_sync_at"],
+            "last_check_at": row["last_check_at"],
+            "last_error": row["last_error"] or "",
+            "last_run_id": row["last_run_id"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def list_sync_mappings(self) -> List[Dict[str, Any]]:
+        with self._lock, self._connection() as connection:
+            rows = connection.execute("SELECT * FROM sync_mappings ORDER BY id").fetchall()
+        return [self._sync_mapping_dict(row) for row in rows]
+
+    def get_sync_mapping(self, mapping_id: int) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM sync_mappings WHERE id = ?", (int(mapping_id),)
+            ).fetchone()
+        return self._sync_mapping_dict(row) if row is not None else None
+
+    def create_sync_mapping(
+        self,
+        name: str,
+        source_path: str,
+        target_path: str,
+        *,
+        settle_seconds: int = 20,
+        enabled: bool = True,
+        auto_sync: bool = True,
+    ) -> Dict[str, Any]:
+        now = utc_now()
+        status = "baseline_required" if auto_sync else "manual"
+        with self._lock, self._connection() as connection:
+            cursor = connection.execute(
+                "INSERT INTO sync_mappings(name, source_path, target_path, enabled, auto_sync, "
+                "settle_seconds, status, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    name,
+                    source_path,
+                    target_path,
+                    1 if enabled else 0,
+                    1 if auto_sync else 0,
+                    int(settle_seconds),
+                    status,
+                    now,
+                    now,
+                ),
+            )
+            connection.commit()
+            mapping_id = int(cursor.lastrowid)
+        mapping = self.get_sync_mapping(mapping_id)
+        if mapping is None:  # pragma: no cover - insert just succeeded
+            raise RuntimeError("sync mapping insert did not persist")
+        return mapping
+
+    def update_sync_mapping(self, mapping_id: int, **fields: Any) -> Optional[Dict[str, Any]]:
+        allowed = {
+            "name",
+            "enabled",
+            "auto_sync",
+            "settle_seconds",
+            "status",
+            "last_source_hash",
+            "last_sync_at",
+            "last_check_at",
+            "last_error",
+            "last_run_id",
+        }
+        updates = {key: value for key, value in fields.items() if key in allowed}
+        if not updates:
+            return self.get_sync_mapping(mapping_id)
+        assignments: List[str] = []
+        values: List[Any] = []
+        for key, value in updates.items():
+            if key in {"enabled", "auto_sync"}:
+                value = 1 if value else 0
+            assignments.append(f"{key} = ?")
+            values.append(value)
+        assignments.append("updated_at = ?")
+        values.append(utc_now())
+        values.append(int(mapping_id))
+        with self._lock, self._connection() as connection:
+            connection.execute(
+                f"UPDATE sync_mappings SET {', '.join(assignments)} WHERE id = ?", values
+            )
+            connection.commit()
+        return self.get_sync_mapping(mapping_id)
+
+    def delete_sync_mapping(self, mapping_id: int) -> bool:
+        with self._lock, self._connection() as connection:
+            cursor = connection.execute(
+                "DELETE FROM sync_mappings WHERE id = ?", (int(mapping_id),)
+            )
+            connection.commit()
+            return cursor.rowcount > 0
+
+    def _sync_run_dict(self, row: sqlite3.Row) -> Dict[str, Any]:
+        try:
+            counts = json.loads(row["counts_json"] or "{}")
+        except (TypeError, ValueError):
+            counts = {}
+        return {
+            "id": row["id"],
+            "mapping_id": row["mapping_id"],
+            "trigger": row["trigger"],
+            "status": row["status"],
+            "started_at": row["started_at"],
+            "finished_at": row["finished_at"],
+            "source_hash": row["source_hash"] or "",
+            "counts": counts if isinstance(counts, dict) else {},
+            "error": row["error"] or "",
+            "trashed": int(row["trashed"] or 0),
+        }
+
+    def create_sync_run(
+        self,
+        mapping_id: int,
+        trigger: str,
+        *,
+        status: str = "running",
+        source_hash: str = "",
+    ) -> int:
+        with self._lock, self._connection() as connection:
+            cursor = connection.execute(
+                "INSERT INTO sync_runs(mapping_id, trigger, status, started_at, source_hash) "
+                "VALUES(?, ?, ?, ?, ?)",
+                (int(mapping_id), trigger, status, utc_now(), source_hash),
+            )
+            connection.commit()
+            return int(cursor.lastrowid)
+
+    def finish_sync_run(
+        self,
+        run_id: int,
+        status: str,
+        *,
+        source_hash: str = "",
+        counts: Optional[Dict[str, Any]] = None,
+        error: str = "",
+        trashed: int = 0,
+    ) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connection() as connection:
+            connection.execute(
+                "UPDATE sync_runs SET status = ?, finished_at = ?, source_hash = ?, counts_json = ?, "
+                "error = ?, trashed = ? WHERE id = ?",
+                (
+                    status,
+                    utc_now(),
+                    source_hash,
+                    json.dumps(counts or {}, ensure_ascii=False),
+                    error,
+                    int(trashed),
+                    int(run_id),
+                ),
+            )
+            connection.commit()
+        return self.get_sync_run(run_id)
+
+    def get_sync_run(self, run_id: int) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM sync_runs WHERE id = ?", (int(run_id),)
+            ).fetchone()
+        return self._sync_run_dict(row) if row is not None else None
+
+    def list_sync_runs(self, mapping_id: Optional[int] = None, limit: int = 50) -> List[Dict[str, Any]]:
+        limit = max(1, min(int(limit), 500))
+        with self._lock, self._connection() as connection:
+            if mapping_id is None:
+                rows = connection.execute(
+                    "SELECT * FROM sync_runs ORDER BY id DESC LIMIT ?", (limit,)
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT * FROM sync_runs WHERE mapping_id = ? ORDER BY id DESC LIMIT ?",
+                    (int(mapping_id), limit),
+                ).fetchall()
+        return [self._sync_run_dict(row) for row in rows]
 
     def close(self) -> None:  # pragma: no cover - convenience
         """Reserved for symmetry; connections are opened per operation."""

@@ -1,8 +1,8 @@
-# 架构说明：从 v1 单文件脚本到 v3.2 双界面整理器（含演员归类）
+# 架构说明：从 v1 单文件脚本到 v3.3 双界面整理器（含演员归类与 .strm 同步）
 
 本文档记录重构前的审计结论、v2 重构后的模块边界、数据流与安全不变量，以及 v3 之后的界面改版与 v3.1 的纯重命名收敛。目标是让后来者不必先读完 UI 代码，就能判断“改哪里、为什么这样分层、有哪些不能破坏的约束”。
 
-v3.1 的一条核心原则是：**WebUI、PyQt5 GUI 与 CLI 只是三个入口，它们共用同一套 core / storage / operations 后端。** 三者也共享同一个规则引擎、同一个 SQLite 数据库和同一套安全重命名操作。v3.0 曾试验性地接入外部元数据刮削，该集成已在 v3.1 完整移除；现在的代码里没有刮削、元数据缓存或外部引擎桥接，应用不发起任何出站网络请求。v3.2.0 进一步把 v1 的 `Navigater.py` 演员归类流程整合为 `scratch/` 模块与 WebUI「演员」页；详见 [SCRATCH.md](SCRATCH.md)。
+v3.1 的一条核心原则是：**WebUI、PyQt5 GUI 与 CLI 只是三个入口，它们共用同一套 core / storage / operations 后端。** 三者也共享同一个规则引擎、同一个 SQLite 数据库和同一套安全重命名操作。v3.0 曾试验性地接入外部元数据刮削，该集成已在 v3.1 完整移除；现在的代码里没有刮削、元数据缓存或外部引擎桥接，应用不发起任何出站网络请求。v3.2.0 把 v1 的 `Navigater.py` 演员归类流程整合为 `scratch/` 模块与 WebUI「演员」页（见 [SCRATCH.md](SCRATCH.md)）；v3.3.0 新增 `sync/` 模块与 WebUI「同步」页，将 MDCx 处理后的源目录镜像到 `.strm` 目标目录（见 [SYNC.md](SYNC.md)）。
 
 ## 1. 重构前审计（v1，`legacy/v1/`）
 
@@ -32,7 +32,7 @@ v3.1 的一条核心原则是：**WebUI、PyQt5 GUI 与 CLI 只是三个入口�
 
 这些结论直接决定了重构原则：**先固定领域规则和文件安全边界，再谈界面。**
 
-## 2. v3.2 总体结构
+## 2. v3.3 总体结构
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
@@ -48,7 +48,8 @@ v3.1 的一条核心原则是：**WebUI、PyQt5 GUI 与 CLI 只是三个入口�
 ┌──────────▼─────────────────────────────────────────▼─────────────────┐
 │ core/（纯领域：models / rules / scanner / planner）                    │
 │ scratch/           演员识别（recognition）与归类服务（service）          │
-│ storage/store.py    SQLite：设置、规则、批次历史、演员词典（schema v4）  │
+│ sync/              .strm 镜像引擎（engine）与映射/监视器（service）      │
+│ storage/store.py    SQLite：设置、历史、演员词典、同步映射（schema v5）  │
 │ operations.py       apply_plan / undo_batch / 逐条撤销 / 安全移动       │
 └──────────────────────────────────────────────────────────────────────┘
 ```
@@ -63,14 +64,17 @@ v3.1 的一条核心原则是：**WebUI、PyQt5 GUI 与 CLI 只是三个入口�
 | `core/planner.py` | 计算每行目标、检测目标已存在 / 重复 / 非法；应用手动覆盖 | 不执行重命名 |
 | `scratch/recognition.py` | 演员名 / 别名折叠（NFKC、大小写、假名、异体字、分隔符）、完整名称任意位置匹配、有界近似匹配与候选排序；番号提取 | 不读文件、不访问数据库 / 网络 |
 | `scratch/service.py` | 配置目录、学习现有大类 / 演员、扫描平铺与 `演员/作品` 两级布局、安全归类的同卷移动、逐条移动撤销、词典与大类维护 | 不改媒体内容、不覆盖、不跨卷复制、不联网 |
-| `storage/store.py` | 设置与自定义规则；批次与逐条历史；演员、别名、大类与归类移动表；`PRAGMA user_version` schema v4；事务；连接生命周期；清理废弃的 v3.0 缓存 | 不操作用户媒体文件、不发起网络请求 |
+| `sync/engine.py` | 源 / 目标文件树快照与哈希；镜像计划；视频转 `.strm`、元数据复制、类型冲突处理、目标旧内容回收站与过期回收站清理；执行前校验源哈希 | 不修改源目录、不直接永久删除目标内容、不跟随符号链接、不发起网络请求 |
+| `sync/service.py` | 映射 CRUD / 校验、计划与运行登记、空源保护、后台 `SyncWatcher`（基线、稳定窗口、失败冷却、重启补偿） | 不解析或调用 MDCx、不改 MDCx 配置 / 日志、不把日志当完成信号 |
+| `storage/store.py` | 设置与自定义规则；批次与逐条历史；演员、别名、大类与归类移动表；同步映射与运行记录表；`PRAGMA user_version` schema v5；事务；连接生命周期；清理废弃的 v3.0 缓存 | 不操作用户媒体文件、不发起网络请求 |
 | `operations.py` | 重新计算计划并执行；不覆盖移动；大小写重命名；整批 / 逐条撤销状态机 | 不做 HTTP、不渲染 |
 | `migrate.py` | 解析 v1 配置文件与两种历史格式，导入为存档批次 | 不验证旧文件是否存在 |
-| `web/server.py` | 路由、JSON 编解码、令牌 / Host / CSP、目录浏览、静态资源、整理 / 历史 / 规则接口、演员归类接口、签名媒体票据与 Range 流式读取 | 不包含规则、计划或文件安全逻辑；媒体只服务已签名的确切路径 |
-| `__main__.py` | 参数解析、终端输出、退出码；`serve` / `gui` / `plan` / `apply` / `undo` / `history` / `migrate` / `scratch` | 不复制规则 |
+| `web/server.py` | 路由、JSON 编解码、令牌 / Host / CSP、目录浏览、静态资源、整理 / 历史 / 规则接口、演员归类接口、同步映射 / 计划 / 运行接口、签名媒体票据与 Range 流式读取；创建与关闭同步监视器 | 不包含规则、计划或文件安全逻辑；媒体只服务已签名的确切路径 |
+| `__main__.py` | 参数解析、终端输出、退出码；`serve` / `gui` / `plan` / `apply` / `undo` / `history` / `migrate` / `scratch` / `sync` | 不复制规则 |
 | `web/static/js/views.js` | 纯视图：状态 → HTML 字符串 | 不发起请求、不绑定事件 |
 | `web/static/js/main.js` | 应用状态、动作、事件委托、API 调用、主题 | 不拼 HTML 模板 |
 | `web/static/js/scratch.js` | 演员归类页 / 预览弹窗的纯渲染；状态、候选、模糊层与目标路径 | 不发起请求、不绑定事件 |
+| `web/static/js/sync.js` | 同步页 / 计划与删除弹窗的纯渲染；映射状态、写入 / 回收明细、空源确认与运行记录 | 不发起请求、不绑定事件 |
 | `web/static/js/api.js` / `util.js` / `icons.js` | fetch 封装、转义 / 差异 / 格式化、内联 SVG 图标 | — |
 | `gui/app.py` | PyQt5 主窗口与概览 / 整理 / 历史 / 规则 / 设置五页；表格与批量操作；调用共享后端 | 不重新实现规则或文件安全逻辑 |
 | `gui/theme.py` | Crossbow 风格色板（深 / 浅）、QSS、Windows 字体加载 | 不做业务逻辑 |
@@ -163,6 +167,35 @@ POST /api/scratch/moves/<id>/undo
 
 归类与重命名是两个独立安全域：重命名只在同一目录内改名；归类只把完整作品文件夹移动到「素材库 / 大类 / 演员 / 原作品文件夹」。两者共用 SQLite、回环 API 与本机令牌，但各自维护撤销历史。
 
+### 3.5 MDCx → `.strm` 同步
+
+```text
+POST /api/sync/mappings {source_path, target_path, settle_seconds, auto_sync, enabled}
+  → 两端都必须是现有目录，且不能相同 / 互相包含
+  → sync_mappings 初始 last_source_hash=''，status=baseline_required
+
+后台 SyncWatcher（每 poll 秒）
+  → 扫描启用且 auto_sync 的源：忽略隐藏 / 系统 / 临时条目，记录 dirs + (file, size, mtime_ns)
+  → SHA-256 与上次观察比较；变化则 dirty_since=now；任何后续变化重置 dirty_since
+  → last_source_hash 为空：只写 baseline_required，不自动执行
+  → 稳定 settle 秒后：service.run(trigger='auto')；失败冷却 60 秒；空源返回 blocked
+
+POST /api/sync/mappings/<id>/plan
+  → 源快照 + 目标快照（含 symlink 类型，不跟随）
+  → 普通文件复制、视频 → .strm（内容 = 源绝对路径）
+  → 不覆盖直接删除：冲突项 / 目标多余项都规划进 .purifier-sync-trash
+  → 空源且目标非空 → empty_source_blocked=true
+
+POST /api/sync/mappings/<id>/run
+  → 重新生成计划（不信任预览）
+  → 空源未确认 → 记录 blocked 运行，不动目标
+  → 校验当前源哈希 == 计划哈希
+  → 冲突项 → 回收站；建目录；暂存后 os.replace 写入文件；目标多余项 → 回收站
+  → 记录 run；更新 mapping last_source_hash / last_sync_at / status
+```
+
+自动模式与手动模式执行同一个引擎，不因“自动”放宽安全条件。`notify` 是给外部调度器的显式“MDCx 已结束”信号，直接执行但同样经过空源、冲突和路径校验。回收站保留默认 30 天，`_staging` 位于每个回收批次内，临时文件不会出现在业务目录。
+
 ## 4. 必须保持的安全不变量
 
 1. **不覆盖**：`_move_no_overwrite` 是唯一入口；目标存在即拒绝。Windows 上 `os.rename` 本身不覆盖，POSIX 上文件优先硬链接、目录走存在性检查 + rename。
@@ -176,6 +209,7 @@ POST /api/scratch/moves/<id>/undo
 9. **无出站网络**：核心、WebUI、GUI 与 CLI 不访问外部站点，也没有刮削、遥测或自动更新。唯一的联网入口是用户在设置页主动点击仓库链接。
 10. **GUI 不监听端口**：桌面 GUI 直接调用共享后端；它与 WebUI 的并发写由 SQLite 短事务串行化。
 11. **模型与媒体授权的边界**：演员识别是本地纯文本匹配，不通过外部站点补全译名；`/media/<ticket>` 是 HMAC 签名、6 小时过期并绑定确切路径的只读访问，不能用来列目录或读取任意文件。预览默认模糊，视频在揭晓前不加载 `src`。
+12. **同步单向且可恢复**：源目录只读，目标只写映射根；目标旧内容只进根内 `.purifier-sync-trash`，同步本身不永久删除；首次必须建立基线，自动只在源稳定窗口后触发，空源时自动阻止；路径非法 / 不重叠 / 冲突计划全部提前拒绝。
 
 ## 5. 规则管线（摘要）
 
@@ -214,12 +248,22 @@ scratch_moves(id INTEGER PK, created_at TEXT, source TEXT, destination TEXT,
               previous_category TEXT, actor_was_new INTEGER)
 CREATE INDEX idx_scratch_aliases_key ON scratch_aliases(alias_key);
 CREATE INDEX idx_scratch_moves_state ON scratch_moves(state, id);
+
+sync_mappings(id INTEGER PK, name TEXT, source_path TEXT, target_path TEXT,
+              enabled INTEGER, auto_sync INTEGER, settle_seconds INTEGER, status TEXT,
+              last_source_hash TEXT, last_sync_at TEXT, last_check_at TEXT,
+              last_error TEXT, last_run_id INTEGER, created_at TEXT, updated_at TEXT,
+              UNIQUE(source_path, target_path))
+sync_runs(id INTEGER PK, mapping_id FK → sync_mappings ON DELETE CASCADE,
+          trigger TEXT, status TEXT, started_at TEXT, finished_at TEXT,
+          source_hash TEXT, counts_json TEXT, error TEXT, trashed INTEGER)
+CREATE INDEX idx_sync_runs_mapping ON sync_runs(mapping_id, id);
 ```
 
 - 批次状态：`applied`、`undone`、`partially_undone`、`archived`。
 - 条目状态：`applied`、`reverted`。失败与冲突不写入条目；批次上的 `failed` 只是当次统计。
 - 时间统一存 UTC ISO-8601，UI 转为本地时间。
-- `SCHEMA_VERSION = 4`；`PRAGMA user_version = 4` 标记 schema；`journal_mode=WAL`。v3 → v4 只新增 `scratch_*` 表，原表结构不变；`CREATE TABLE IF NOT EXISTS` 使旧库原地升级。
+- `SCHEMA_VERSION = 5`；`PRAGMA user_version = 5` 标记 schema；`journal_mode=WAL`。v3 → v4 新增 `scratch_*`，v4 → v5 新增 `sync_*`，原表结构不变；`CREATE TABLE IF NOT EXISTS` 使旧库原地升级。
 - 打开数据库时执行幂等清理：`DROP TABLE IF EXISTS metadata_cache` 与 `DELETE FROM settings WHERE key = 'mdcx'`，用于移除 v3.0 试验版本遗留的刮削缓存与配置。历史、规则、选项与 `last_folder` 不受影响。对应测试见 `StoreTests.test_legacy_mdcx_cache_is_removed_on_open`。
 - 数据目录由 `paths.data_dir()` 决定，支持 `JAVPURIFIER_HOME` 覆盖；不再使用当前工作目录。
 
@@ -244,6 +288,13 @@ CREATE INDEX idx_scratch_moves_state ON scratch_moves(state, id);
 | POST | `/api/scratch/settings` | 更新 `nsfw_blur` / `hover_video` |
 | POST | `/api/scratch/aliases` / `/aliases/remove` | 添加 / 移除演员别名 |
 | POST | `/api/scratch/categories` | 新建自定义大类 |
+| GET | `/api/sync/state` | 同步映射、最近运行、默认值与后台 watcher 状态 |
+| POST | `/api/sync/mappings` | 新建源根 → `.strm` 目标根映射 |
+| PATCH | `/api/sync/mappings/<id>` | 更新名称 / 稳定窗口 / 自动与启用开关（路径不可变） |
+| POST | `/api/sync/mappings/<id>/plan` | 只读镜像计划（写入 / 更新 / 回收） |
+| POST | `/api/sync/mappings/<id>/run` | 立即同步；`confirm_empty_source` 为空源强制确认 |
+| POST | `/api/sync/notify` | MDCx 退出钩子：`{"mapping_id": ...}` 立即触发 |
+| POST | `/api/sync/mappings/<id>/delete` | 删除映射配置（不动源 / 目标文件） |
 | GET / HEAD | `/media/<signed-token>` | 读取签名授权的图片 / 视频；支持单 Range，无需 API 令牌但不能伪造 |
 | GET | `/api/fs/roots` | 磁盘根、主目录、常用目录 |
 | GET | `/api/fs/list?path=` | 浏览子目录（最多 500 个） |
@@ -266,11 +317,12 @@ CREATE INDEX idx_scratch_moves_state ON scratch_moves(state, id);
 - **纯视图**：`views.js` 只接收 state 并返回 HTML 字符串；`esc()` 统一转义所有文件名与路径，避免把文件名当 HTML 注入。
 - **事件委托**：document 级 `click / change / input / keydown / submit`，`data-action`、`data-input`、`data-change` 驱动；重渲染不丢事件。
 - **焦点与滚动**：重渲染时保留主区域滚动位置；搜索框与行内编辑通过 `state.focus` 恢复焦点 / 选区；进入动画只在首次加载与路由切换时播放。
-- **路由**：`#/overview`、`#/workbench`、`#/scratch`、`#/history`、`#/rules`、`#/settings`；默认进入概览。应用外壳含顶栏品牌 / 本地模式胶囊 / 主题按钮、圆角画布与底部状态栏。导航中没有刮削入口；`scratch` 是本地演员归类页。
+- **路由**：`#/overview`、`#/workbench`、`#/scratch`、`#/sync`、`#/history`、`#/rules`、`#/settings`；默认进入概览。应用外壳含顶栏品牌 / 本地模式胶囊 / 主题按钮、圆角画布与底部状态栏。导航中没有刮削入口；`scratch` 是本地演员归类页，`sync` 是 MDCx → `.strm` 同步页。
 - **概览页**：纯重命名工作流——原文件 → 番号净化 → 冲突检查 → 安全重命名；右侧是当前文件夹与规则概览，下方是最近整理与安全保护。
 - **整理页**：逐字差异高亮、状态胶囊、手动改名与全局重置；表头复选框只选择当前筛选下可重命名的项目；底部固定操作栏显示已选数量与 `Ctrl+Z` 提示。
 - **演员页**：配置栏、扫描统计、模糊 / 动态预览开关、作品卡片、最近归类（逐条撤销）与可折叠演员词典 / 自定义大类。`scratch.js` 只渲染 HTML；事件与 API 状态在 `main.js`。卡片海报表单、演员输入、大类选择与「或新建大类」输入会实时保存到前端草稿；归类前经确认弹窗展示完整目标路径。
 - **预览 / 播放 / 模糊**：海报悬停时显示浮层并等待约 420ms，已揭晓且开启 `hover_video` 时从视频约 22%–50% 的确定性位置开始，静音循环约 8 秒片段并更新进度条；预览浮层展开后可以把指针移入其中继续观看，移出「海报 + 预览浮层」会清理所有悬停视频的源并重置状态。点击海报 / 播放打开弹窗。`nsfw_blur` 默认开启，遮罩拦截点击且悬停不解除；逐项显示、`hide all`、90 秒定时自动恢复。媒体通过签名 `/media` URL 读取，视频元素在揭晓前不设置 `src`。
+- **同步页**：映射表单（名称、源根、目标根、稳定窗口、自动 / 启用开关、目录浏览）、watcher 状态与安全提示、映射卡片（状态、上次同步 / 检查、最近错误、内联稳定窗口、开关、预览 / 删除）、计划弹窗（`.strm` / 元数据写入与回收明细、空源强制确认）和最近运行记录。`sync.js` 只渲染；`main.js` 负责状态、API、草稿与确认弹窗。
 - **设计语言（Crossbow 风格）**：参考 Crossbow 桌面客户端的视觉体系（MIT）——chrome 顶栏、圆角内容画布、扁平描边面板、紧凑 13px 文字、等宽番号、长春花蓝（periwinkle）强调色；深色模式使用浅色主按钮。系统字体栈，无外部字体 / CDN / 图片请求。
 - **可访问性**：语义化按钮与表单标签、可见的 `:focus-visible`、`aria-hidden` 图标、`prefers-reduced-motion`、移动端网格重排；原生 checkbox / details。
 - **主题**：`auto / light / dark`，存于 `localStorage`，`auto` 跟随 `prefers-color-scheme`。
@@ -298,6 +350,8 @@ CREATE INDEX idx_scratch_moves_state ON scratch_moves(state, id);
 | `test_api.py` | 令牌、错误令牌、Host 校验、静态资源与穿越、CSP / 安全头、预览 / 应用 / 撤销、409、路径穿越 id、设置、规则、试算、目录浏览；已移除 MDCx 路由返回 404 且 bootstrap 不含 `mdcx_config` |
 | `test_scratch.py` | 乱序 / 全半角 / 片假名 / 中文别名 / 错字识别、并列候选、无候选、从素材库学习、首次归类与新大类、别名解析复用演员目录、`演员名/作品/视频` 两级布局（目录线索、字面名保留、未知演员按需确认、extras 不重复、深层不展开）、移动、拒绝非法路径 / 覆盖 / 跨类、逐条归类撤销与学习回退 |
 | `test_scratch_api.py` | 归类配置 / 扫描 / 移动 / 撤销接口、设置、别名 / 大类、恶意路径、签名媒体完整与 Range 读取、416、令牌边界、整理历史的逐条撤销接口 |
+| `test_sync.py` | 源 / 目标快照与 `.strm` 生成、元数据复制与跳过未变文件、目录 / 文件改名删除、类型冲突回收、空源保护与强制、临时 / 隐藏文件忽略、目标冲突、陈旧计划、回收站保留期；映射 CRUD、基线、稳定窗口重置、离线后补同步、自动空源阻止 |
+| `test_sync_api.py` | 同步映射 CRUD、预览 / 执行、手动建立基线、旧 `.strm` / 图片回收、空源阻止与强制、完成信号、错误码和删除 |
 | `test_migrate.py` | 两种历史格式、v1 设置映射、规则合并去重、幂等、覆盖开关、异常目录 |
 | `test_paths.py` | 路径规范化、CloudDrive / 虚拟卷重试与 `serve --folder` |
 
@@ -305,16 +359,18 @@ Windows 本地运行时测试目录放在仓库下的 `.tmp/`（见 `tests/suppo
 
 此外有两个**不进入 unittest 计数**的可选冒烟脚本：
 
-- `node scripts/check_views.mjs`：用真实 `renderShell()` 渲染 48 种状态（含演员归类页、模糊 / 揭晓、海报 / 播放器弹窗、移动撤销和逐条撤销确认）；检查模板错误、`app-frame` 壳结构、`undefined` / `[object Object]` / `NaN` 泄漏，并验证 `includedRows` / `filteredRows` 纯函数。只使用 Node 内置能力。
+- `node scripts/check_views.mjs`：用真实 `renderShell()` 渲染 56 种状态（在演员归类、模糊 / 揭晓、海报 / 播放器弹窗、移动撤销和逐条撤销确认之外，新增同步页面、基线、计划弹窗、空源阻止与删除确认）；检查模板错误、`app-frame` 壳结构、`undefined` / `[object Object]` / `NaN` 泄漏，并验证 `includedRows` / `filteredRows` 纯函数。只使用 Node 内置能力。
 - `python scripts/check_gui.py`（需要 PyQt5）：在离屏 Qt 中创建一次性数据库与演示目录，验证五个页面、主题切换、整理预览、批量选择与手动重置、GUI 重命名应用与历史撤销、设置保存；同时保存 7 张 1440×920 截图，并用 `QTest.qWait` 驱动事件循环。
 
-真实浏览器端到端检查不在仓库 unittest 中。v3.2.0 已用本地 Chrome 验证 WebUI 的整理页与演员页：目录配置与扫描、平铺与 `演员名 / 作品 / 视频` 两级布局、乱序 / 中文别名识别、默认模糊与逐项揭晓、海报弹窗、14 秒有效 WebM 的 420ms 延迟悬停、片中起点、8 秒片段循环、进度条、移出释放视频源、弹窗播放、确认归类弹窗、移动撤销确认与浅色主题；控制台无应用错误。
+真实浏览器端到端检查不在仓库 unittest 中。v3.2.0 已用本地 Chrome 验证 WebUI 的整理页与演员页；v3.3.0 以本地 Chrome + 真实后台服务验证「添加映射 → 预览计划 → 手动建立基线 → 源目录新增文件 → watcher 在稳定窗口后自动同步到 `.strm` 目标」，并检查页面无应用错误。
 
 ## 10. 有意取舍与已知限制
 
 - **不移植删除 / 提权 / 解压**：它们会破坏“不删除、可撤销”的承诺；保留在 `legacy/v1/` 作为参考。媒体预览 / 播放只作为 WebUI 演员页的本地辅助，不扩展成独立媒体播放器。
 - **`Navigater.py` 仅整合本地归类流程**：演员归类、类别学习、词典与移动已重写进 `scratch/`；资料抓取、头像下载、外部站点查询仍不迁移，应用继续不发起出站请求。PyQt5 GUI 尚未增加演员页与视频预览。
 - **演员归类的边界**：只支持 `作品/视频` 或 `演员/作品/视频` 两种输入层级，更深层不展开；只做同卷 rename，跨卷拒绝；一个演员当前只属于一个大类，已有演员改类会被 409 拦截；离线别名无法覆盖所有中文译名，需要用户维护词典。
+- **MDCx 完成识别采用稳定快照而非日志解析**：外部 MDCx 的版本 / Docker / NAS 部署没有统一可用的退出事件或日志格式；watcher 以源文件树稳定窗口检测写入结束，首次必须手动基线，空源自动阻止，外部脚本可用 `sync notify` 精确触发。该方式不能识别只改内部状态而未落盘的任务；轮询对超大目录有持续 I/O 成本。
+- **`.strm` 同步边界**：目标根必须专用，旧目标内容会进根内回收站（30 天）；隐藏 / 临时文件忽略；跨系统路径不转换；`.strm` 内容为原始绝对路径，不支持 `file://` 或 URL 模板；同步失败不做整体事务回滚，依靠回收站与重新同步恢复；PyQt5 GUI 尚未新增同步页。
 - **文件夹模式只处理当前目录**：嵌套文件夹同时改名需要自底向上重排路径，风险高、收益低；文件模式可递归。
 - **扫描上限 5000**：一次渲染与核对 5000 行仍然可控；更多请选择更具体的目录。上限常量位于 `core/scanner.py`。
 - **同名比较始终大小写不敏感**：优先保护 Windows / macOS 默认文件系统；在大小写敏感的 Linux 上会偏保守（可能把仅大小写不同的两个现有文件视为冲突）。

@@ -22,6 +22,8 @@ from .operations import OperationError, apply_plan, undo_batch
 from .paths import call_with_volume_retry, default_db_path, friendly_path_error, normalize_path
 from .scratch import service as scratch_service
 from .storage.store import Store
+from .sync.engine import SyncError
+from .sync.service import SyncService
 from .web.server import run_server
 
 STATUS_LABELS = {
@@ -189,6 +191,160 @@ def _run_scratch(store: Store, args) -> int:
     return 2
 
 
+def _print_sync_plan(plan) -> None:
+    counts = plan.get("counts", {})
+    planned_writes = (
+        counts.get("copy_create", 0)
+        + counts.get("copy_update", 0)
+        + counts.get("strm_create", 0)
+        + counts.get("strm_update", 0)
+    )
+    print(f"源目录: {plan.get('source')}")
+    print(f"目标目录: {plan.get('target')}")
+    print(f"源快照: {plan.get('source_hash', '')[:16]}…")
+    print(
+        f"将新建目录 {counts.get('dirs_create', 0)}，写文件 {planned_writes}，"
+        f"回收旧路径 {counts.get('conflict_roots', 0) + counts.get('cleanup_roots', 0)}"
+    )
+    if plan.get("empty_source_blocked"):
+        print("警告: 源目录没有文件但目标仍有内容，自动同步会跳过；手动执行需确认空源。")
+    for write in plan.get("writes", [])[:20]:
+        print(f"  [{'新建' if write['action'] == 'create' else '更新'}] {write['target']}  ({write['kind']})")
+    if len(plan.get("writes", [])) > 20:
+        print(f"  … 其余写入 {len(plan['writes']) - 20} 项")
+    removals = plan.get("removals", [])
+    for removal in removals[:20]:
+        reason = "冲突" if removal["reason"] == "conflict" else "回收到回收站"
+        print(f"  [{reason}] {removal['path']}")
+    if len(removals) > 20:
+        print(f"  … 其余回收 {len(removals) - 20} 项")
+    print("")
+
+
+def _print_sync_state(state) -> None:
+    mappings = state.get("mappings", [])
+    if not mappings:
+        print("还没有同步映射。使用 `javpurifier sync add --source ... --target ...` 创建。")
+        return
+    for mapping in mappings:
+        flags = []
+        flags.append("自动" if mapping["auto_sync"] else "手动")
+        flags.append("启用" if mapping["enabled"] else "停用")
+        print(
+            f"#{mapping['id']} [{mapping['status']}] {mapping['name']}  "
+            f"({', '.join(flags)}, 稳定 {mapping['settle_seconds']}s)"
+        )
+        print(f"    源: {mapping['source_path']}")
+        print(f"    目标: {mapping['target_path']}")
+        if mapping["last_sync_at"]:
+            print(f"    最近同步: {_local_time(mapping['last_sync_at'])}")
+        if mapping["last_error"]:
+            print(f"    最近错误: {mapping['last_error']}")
+    runs = state.get("runs", [])
+    if runs:
+        print("")
+        print("最近运行:")
+        for run in runs[:10]:
+            print(
+                f"  #{run['id']} 映射 #{run['mapping_id']}  [{run['status']}]  "
+                f"{run['trigger']}  {_local_time(run['started_at'])}"
+                + (f"  错误: {run['error']}" if run["error"] else "")
+            )
+    print("")
+
+
+def _run_sync(store: Store, args) -> int:
+    service = SyncService(store)
+    action = getattr(args, "sync_command", None) or "list"
+    if action == "list":
+        state = service.get_state()
+        if getattr(args, "json", False):
+            print(json.dumps(state, ensure_ascii=False, indent=2))
+        else:
+            _print_sync_state(state)
+        return 0
+    if action == "add":
+        mapping = service.add_mapping(
+            {
+                "name": getattr(args, "name", "") or "",
+                "source_path": args.source,
+                "target_path": args.target,
+                "settle_seconds": args.settle,
+                "auto_sync": args.auto,
+                "enabled": args.enabled,
+            }
+        )
+        if getattr(args, "json", False):
+            print(json.dumps(mapping, ensure_ascii=False, indent=2))
+        else:
+            print(f"已添加同步映射 #{mapping['id']}: {mapping['name']}")
+            print("首次使用请先运行 `javpurifier sync run <id> --yes` 建立基线，之后自动同步才会生效。")
+        return 0
+    if action == "set":
+        fields = {}
+        for key in ("name",):
+            if getattr(args, key, None) is not None:
+                fields[key] = getattr(args, key)
+        if getattr(args, "settle", None) is not None:
+            fields["settle_seconds"] = args.settle
+        if getattr(args, "auto", None) is not None:
+            fields["auto_sync"] = args.auto
+        if getattr(args, "enabled", None) is not None:
+            fields["enabled"] = args.enabled
+        mapping = service.update_mapping(args.mapping_id, fields)
+        if getattr(args, "json", False):
+            print(json.dumps(mapping, ensure_ascii=False, indent=2))
+        else:
+            print(f"已更新同步映射 #{mapping['id']}")
+        return 0
+    if action == "preview":
+        plan = service.plan(args.mapping_id)
+        if getattr(args, "json", False):
+            print(json.dumps(plan, ensure_ascii=False, indent=2))
+        else:
+            _print_sync_plan(plan)
+        return 0
+    if action == "remove":
+        service.delete_mapping(args.mapping_id)
+        print(f"已删除同步映射 #{args.mapping_id}（目标目录内容不会被删除）")
+        return 0
+    if action in {"run", "notify"}:
+        mapping_id = args.mapping_id
+        if action == "run" and not getattr(args, "yes", False):
+            if not sys.stdin.isatty():
+                print("非交互模式下请追加 --yes 确认执行同步。", file=sys.stderr)
+                return 2
+            answer = input(f"确认同步映射 #{mapping_id} 吗？[y/N] ").strip().lower()
+            if answer not in {"y", "yes"}:
+                print("已取消。")
+                return 1
+        if action == "notify":
+            outcome = service.notify(mapping_id)
+        else:
+            outcome = service.run(
+                mapping_id,
+                trigger="manual",
+                confirm_empty_source=bool(getattr(args, "confirm_empty_source", False)),
+            )
+        if getattr(args, "json", False):
+            print(json.dumps(outcome, ensure_ascii=False, indent=2))
+        else:
+            result = outcome["result"]
+            if result["status"] == "blocked":
+                print(f"同步被阻止: {result.get('message', '')}")
+                print("如确认源目录为空，可使用 `--confirm-empty-source` 手动强制执行。")
+            elif result["status"] == "succeeded":
+                trashed = len(result.get("trashed_roots", []))
+                print(f"同步完成: 写入 {result.get('writes', 0)} 项，回收 {trashed} 个旧路径。")
+                if result.get("trash_run"):
+                    print(f"回收站批次: {result['trash_run']}")
+            else:
+                print(f"同步结果: {result}")
+        return 0 if outcome["result"]["status"] == "succeeded" else 1 if outcome["result"]["status"] != "blocked" else 2
+    print("错误: 未知的 sync 子命令。", file=sys.stderr)
+    return 2
+
+
 def _build_common(subparser: argparse.ArgumentParser) -> None:
     subparser.add_argument("--scope", choices=["files", "folders"], default=None, help="整理文件或文件夹（默认使用上次选择）")
     subparser.add_argument(
@@ -266,6 +422,39 @@ def build_parser() -> argparse.ArgumentParser:
     scratch_alias.add_argument("--category", default=None)
     scratch_alias.add_argument("--json", action="store_true")
 
+    sync = sub.add_parser("sync", help="MDCx 源目录 → .strm 目标目录同步；列出映射")
+    sync_sub = sync.add_subparsers(dest="sync_command")
+    sync_list = sync_sub.add_parser("list", help="列出同步映射与最近运行")
+    sync_list.add_argument("--json", action="store_true")
+    sync_add = sync_sub.add_parser("add", help="添加源 → .strm 目标映射")
+    sync_add.add_argument("--name", default="")
+    sync_add.add_argument("--source", required=True, help="MDCx 处理后的源目录")
+    sync_add.add_argument("--target", required=True, help=".strm 目标根目录")
+    sync_add.add_argument("--settle", type=int, default=20, help="自动同步前的文件稳定等待秒数（默认 20）")
+    sync_add.add_argument("--auto", action=argparse.BooleanOptionalAction, default=True)
+    sync_add.add_argument("--enabled", action=argparse.BooleanOptionalAction, default=True)
+    sync_add.add_argument("--json", action="store_true")
+    sync_set = sync_sub.add_parser("set", help="修改已有映射")
+    sync_set.add_argument("mapping_id", type=int)
+    sync_set.add_argument("--name", default=None)
+    sync_set.add_argument("--settle", type=int, default=None)
+    sync_set.add_argument("--auto", action=argparse.BooleanOptionalAction, default=None)
+    sync_set.add_argument("--enabled", action=argparse.BooleanOptionalAction, default=None)
+    sync_set.add_argument("--json", action="store_true")
+    sync_preview = sync_sub.add_parser("preview", help="只读预览同步计划（不会修改目标）")
+    sync_preview.add_argument("mapping_id", type=int)
+    sync_preview.add_argument("--json", action="store_true")
+    sync_run = sync_sub.add_parser("run", help="立即执行一次手动同步")
+    sync_run.add_argument("mapping_id", type=int)
+    sync_run.add_argument("--yes", "-y", action="store_true", help="跳过确认")
+    sync_run.add_argument("--confirm-empty-source", action="store_true", help="源目录为空时仍确认清理目标")
+    sync_run.add_argument("--json", action="store_true")
+    sync_notify = sync_sub.add_parser("notify", help="MDCx 任务结束钩子：立即触发一次同步")
+    sync_notify.add_argument("mapping_id", type=int)
+    sync_notify.add_argument("--json", action="store_true")
+    sync_remove = sync_sub.add_parser("remove", help="删除映射配置（不删除目标内容）")
+    sync_remove.add_argument("mapping_id", type=int)
+
     sub.add_parser("gui", help="启动 PyQt5 原生桌面界面（需要 PyQt5）")
 
     return parser
@@ -307,6 +496,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     store = _store()
     try:
+        if command == "sync":
+            return _run_sync(store, args)
         if command == "scratch":
             return _run_scratch(store, args)
         if command == "plan":
@@ -380,7 +571,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     for warning in summary.get("warnings", []):
                         print(f"提示: {warning}")
                 return 0
-    except (OperationError, migrate_module.MigrationError) as error:
+    except (OperationError, migrate_module.MigrationError, SyncError) as error:
         message = getattr(error, "message", str(error))
         print(f"错误: {message}", file=sys.stderr)
         return 1

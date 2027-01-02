@@ -43,6 +43,8 @@ from ..paths import call_with_volume_retry, friendly_path_error, normalize_path
 from ..scratch import service as scratch_service
 from ..scratch.service import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from ..storage.store import Store
+from ..sync.engine import SyncError
+from ..sync.service import SyncService, SyncWatcher
 
 MAX_BODY_BYTES = 4 * 1024 * 1024
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -96,11 +98,20 @@ class ApiError(Exception):
 
 
 class ServerState:
-    def __init__(self, store: Store, token: str):
+    def __init__(self, store: Store, token: str, watch_sync: bool = True):
         self.store = store
         self.token = token
         self.media_secret = secrets.token_bytes(32)
         self.static_dir = Path(__file__).resolve().parent / "static"
+        self.sync_service = SyncService(store)
+        self.sync_watcher: Optional[SyncWatcher] = None
+        if watch_sync:
+            try:
+                poll_seconds = float(os.environ.get("JAVPURIFIER_SYNC_POLL_SECONDS", "5"))
+            except ValueError:
+                poll_seconds = 5.0
+            self.sync_watcher = SyncWatcher(self.sync_service, poll_seconds=poll_seconds)
+            self.sync_watcher.start()
 
 
 class PurifierHTTPServer(ThreadingHTTPServer):
@@ -121,11 +132,23 @@ class PurifierHTTPServer(ThreadingHTTPServer):
             return
         super().handle_error(request, client_address)
 
+    def server_close(self) -> None:
+        watcher = getattr(self.state, "sync_watcher", None)
+        if watcher is not None:
+            watcher.stop()
+        super().server_close()
 
-def create_server(store: Store, host: str = "127.0.0.1", port: int = 0) -> PurifierHTTPServer:
+
+def create_server(
+    store: Store,
+    host: str = "127.0.0.1",
+    port: int = 0,
+    *,
+    watch_sync: bool = True,
+) -> PurifierHTTPServer:
     if host not in LOOPBACK_HOSTS:
         raise ValueError("出于安全考虑，服务只允许绑定到本机回环地址 (127.0.0.1 / localhost)")
-    state = ServerState(store, secrets.token_urlsafe(32))
+    state = ServerState(store, secrets.token_urlsafe(32), watch_sync=watch_sync)
     return PurifierHTTPServer((host, int(port)), PurifierRequestHandler, state)
 
 
@@ -363,6 +386,8 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
             self._dispatch(method)
         except ApiError as error:
             self._send_api_error(error)
+        except SyncError as error:
+            self._send_api_error(ApiError(error.status, error.code, error.message, error.extra))
         except OperationError as error:
             if error.code in {
                 "not_latest",
@@ -430,6 +455,9 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
                 return self._api_put_rules(body)
             if method == "PATCH" and path == "/api/settings":
                 return self._api_patch_settings(body)
+            match = re.fullmatch(r"/api/sync/mappings/(\d+)", path)
+            if method == "PATCH" and match:
+                return self._api_patch_sync_mapping(int(match.group(1)), body)
             raise ApiError(404, "not_found", "接口不存在")
         raise ApiError(405, "method_not_allowed", "不支持的请求方法")
 
@@ -586,6 +614,10 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
             return self._send_json({"batch": payload})
         if path == "/api/scratch/state":
             return self._send_json(scratch_service.get_state(store))
+        if path == "/api/sync/state":
+            return self._send_json(
+                self.state.sync_service.get_state(self.state.sync_watcher)
+            )
         raise ApiError(404, "not_found", "接口不存在")
 
     def _latest_pending_id(self) -> Optional[int]:
@@ -682,7 +714,54 @@ class PurifierRequestHandler(BaseHTTPRequestHandler):
             return self._send_json(scratch_service.add_category(self.state.store, body.get("name")))
         if path == "/api/scratch/settings":
             return self._send_json(scratch_service.update_settings(self.state.store, body))
+        if path == "/api/sync/mappings":
+            mapping = self.state.sync_service.add_mapping(body)
+            self._wake_sync_watcher()
+            return self._send_json(
+                {"mapping": mapping, "state": self.state.sync_service.get_state(self.state.sync_watcher)}
+            )
+        match = re.fullmatch(r"/api/sync/mappings/(\d+)/delete", path)
+        if match:
+            self.state.sync_service.delete_mapping(int(match.group(1)))
+            self._wake_sync_watcher()
+            return self._send_json(
+                {"deleted": True, "state": self.state.sync_service.get_state(self.state.sync_watcher)}
+            )
+        match = re.fullmatch(r"/api/sync/mappings/(\d+)/plan", path)
+        if match:
+            plan = self.state.sync_service.plan(int(match.group(1)))
+            return self._send_json({"plan": plan, "state": self.state.sync_service.get_state(self.state.sync_watcher)})
+        match = re.fullmatch(r"/api/sync/mappings/(\d+)/run", path)
+        if match:
+            outcome = self.state.sync_service.run(
+                int(match.group(1)),
+                trigger="manual",
+                confirm_empty_source=bool(body.get("confirm_empty_source", False)),
+            )
+            self._wake_sync_watcher()
+            outcome["state"] = self.state.sync_service.get_state(self.state.sync_watcher)
+            return self._send_json(outcome)
+        if path == "/api/sync/notify":
+            mapping_id = body.get("mapping_id")
+            if mapping_id is None:
+                raise ApiError(400, "bad_request", "缺少 mapping_id")
+            outcome = self.state.sync_service.notify(mapping_id)
+            self._wake_sync_watcher()
+            outcome["state"] = self.state.sync_service.get_state(self.state.sync_watcher)
+            return self._send_json(outcome)
         raise ApiError(404, "not_found", "接口不存在")
+
+    def _wake_sync_watcher(self) -> None:
+        watcher = self.state.sync_watcher
+        if watcher is not None:
+            watcher.wake()
+
+    def _api_patch_sync_mapping(self, mapping_id: int, body: Dict[str, Any]) -> None:
+        mapping = self.state.sync_service.update_mapping(mapping_id, body)
+        self._wake_sync_watcher()
+        return self._send_json(
+            {"mapping": mapping, "state": self.state.sync_service.get_state(self.state.sync_watcher)}
+        )
 
     def _parse_folder(self, value: Any) -> str:
         if not isinstance(value, str) or not value.strip():
