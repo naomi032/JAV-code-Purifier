@@ -177,15 +177,19 @@ class SyncService:
         number = self._mapping_id(mapping_id)
         with self._lock:
             mapping = self._mapping(number)
-            source, target = self._validate_mapping_roots(mapping)
-            try:
-                plan = plan_sync(source, target, mapping_id=number)
-            except SyncError as exc:
-                self.store.update_sync_mapping(
-                    number, status="error", last_error=exc.message, last_check_at=_utc_now()
-                )
-                raise
-            return plan.to_dict()
+        # Planning is read-only. Scanning a large existing .strm library can
+        # take a few seconds, so do not hold the mutation lock (state / auto
+        # sync polling must stay responsive). run() always rebuilds its own
+        # plan under the lock before changing anything.
+        source, target = self._validate_mapping_roots(mapping)
+        try:
+            plan = plan_sync(source, target, mapping_id=number)
+        except SyncError as exc:
+            self.store.update_sync_mapping(
+                number, status="error", last_error=exc.message, last_check_at=_utc_now()
+            )
+            raise
+        return plan.to_dict()
 
     def run(
         self,

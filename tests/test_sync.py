@@ -1,8 +1,10 @@
 import os
 import pathlib
 import sys
+import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -15,6 +17,7 @@ from javpurifier.sync.engine import (  # noqa: E402
     plan_sync,
 )
 from javpurifier.sync.service import SyncService, SyncWatcher  # noqa: E402
+from javpurifier.sync import service as sync_service_module  # noqa: E402
 from support import make_workspace  # noqa: E402
 
 
@@ -112,6 +115,23 @@ class SyncEngineTests(unittest.TestCase):
         # The deleted/renamed old folder is recoverable from trash.
         trash = self.target / TRASH_DIR_NAME / result["trash_run"] / "trash"
         self.assertTrue(any(trash.rglob("JUL-731.strm")))
+
+    def test_same_size_metadata_update_is_detected_by_newer_source_mtime(self):
+        folder, _video = self.seed_work()
+        apply_sync(self.source, self.target, plan_sync(self.source, self.target))
+        source_nfo = self.source / folder / "JUL-731.nfo"
+        target_nfo = self.target / folder / "JUL-731.nfo"
+        original_size = source_nfo.stat().st_size
+        source_nfo.write_text("<movie><title>JUL-732</title></movie>", encoding="utf-8")
+        self.assertEqual(source_nfo.stat().st_size, original_size)
+        stamp = time.time() + 5
+        os.utime(source_nfo, (stamp, stamp))
+
+        plan = plan_sync(self.source, self.target)
+        self.assertEqual(plan.counts["copy_update"], 1)
+        apply_sync(self.source, self.target, plan)
+        self.assertEqual(target_nfo.read_text(encoding="utf-8"), "<movie><title>JUL-732</title></movie>")
+        self.assertEqual(plan_sync(self.source, self.target).counts["total_changes"], 0)
 
     def test_file_rename_delete_and_update_in_a_stable_folder(self):
         folder, _video = self.seed_work()
@@ -253,6 +273,32 @@ class SyncServiceAndWatcherTests(unittest.TestCase):
                 {"source_path": str(self.source), "target_path": str(self.source), "name": "bad"}
             )
         self.assertEqual(ctx.exception.code, "path_overlap")
+
+    def test_slow_read_only_plan_does_not_block_state_reads(self):
+        self.write(self.source, "A.mp4", b"video")
+        mapping = self.add_mapping(settle_seconds=10)
+        started = threading.Event()
+        release = threading.Event()
+        original = sync_service_module.plan_sync
+
+        def slow_plan(*args, **kwargs):
+            started.set()
+            release.wait(5)
+            return original(*args, **kwargs)
+
+        with mock.patch.object(sync_service_module, "plan_sync", side_effect=slow_plan):
+            thread = threading.Thread(target=lambda: self.service.plan(mapping["id"]), daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(started.wait(3))
+                started_at = time.monotonic()
+                state = self.service.get_state()
+                self.assertLess(time.monotonic() - started_at, 1.0)
+                self.assertEqual(len(state["mappings"]), 1)
+            finally:
+                release.set()
+                thread.join(timeout=5)
+            self.assertFalse(thread.is_alive())
 
     def test_manual_run_records_baseline_and_history(self):
         self.write(self.source, "A.mp4", b"video")

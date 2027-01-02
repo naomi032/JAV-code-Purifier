@@ -363,14 +363,6 @@ def _expected_files(source_root: Path, manifest: TreeSnapshot) -> Tuple[Set[str]
     return expected_dirs, expected
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _expected_target_bytes(source_abs: Path, mode: str) -> Optional[bytes]:
     if mode == "strm":
         return (str(source_abs) + "\n").encode("utf-8")
@@ -389,6 +381,7 @@ def plan_sync(source: Any, target: Any, mapping_id: Optional[int] = None) -> Syn
         raise SyncError("not_a_directory", f"目标路径不是文件夹: {target_root}")
     target_snapshot = _scan_tree(target_root, include_links=True)
     expected_dirs, expected_files = _expected_files(source_root, manifest)
+    source_files = {item.rel: item for item in manifest.files}
     expected_dir_keys = {_key(directory): directory for directory in expected_dirs}
     expected_file_keys = {_key(path): path for path in expected_files}
     target_dir_keys = {_key(path) for path in target_snapshot.dirs}
@@ -450,12 +443,14 @@ def plan_sync(source: Any, target: Any, mapping_id: Optional[int] = None) -> Syn
                 except OSError:
                     raise SyncError("target_unreadable", f"无法读取目标文件: {target_abs}")
             else:
-                try:
-                    if existing.size == source_abs.stat().st_size and _sha256_file(source_abs) == _sha256_file(target_abs):
-                        unchanged += 1
-                        continue
-                except OSError as exc:
-                    raise SyncError("compare_failed", f"比较文件失败: {target_rel}: {exc}")
+                # Quick check like rsync: never read large metadata files from
+                # CloudDrive / NAS just to preview. copy2 preserves mtimes, so
+                # our own writes compare equal on the next plan; pre-existing
+                # mirrors created later usually have a newer target mtime.
+                source_meta = source_files[expected.source_rel]
+                if existing.size == source_meta.size and existing.mtime_ns >= source_meta.mtime_ns:
+                    unchanged += 1
+                    continue
         writes.append(
             PlannedWrite(
                 target_rel=target_rel,

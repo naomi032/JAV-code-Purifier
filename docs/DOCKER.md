@@ -3,7 +3,7 @@
 Docker 镜像包含本地 WebUI、CLI 与后台 `.strm` 同步监视器，不包含 PyQt5 桌面 GUI。发布镜像位于 GitHub Container Registry：
 
 ```text
-ghcr.io/naomi032/jav-code-purifier:3.3.0
+ghcr.io/naomi032/jav-code-purifier:3.3.1
 ghcr.io/naomi032/jav-code-purifier:latest
 ```
 
@@ -70,7 +70,7 @@ docker run -d \
   -v /path/to/purifier-data:/config \
   -v /vol1/1000/tools/cd2/media/CloudDrive/115/cloud/verified:/vol1/1000/tools/cd2/media/CloudDrive/115/cloud/verified:ro \
   -v /vol1/1000/tools/SA/adult/verified:/vol1/1000/tools/SA/adult/verified \
-  ghcr.io/naomi032/jav-code-purifier:3.3.0
+  ghcr.io/naomi032/jav-code-purifier:3.3.1
 ```
 
 ## 3. 网络访问与安全
@@ -109,8 +109,8 @@ docker exec jav-code-purifier javpurifier sync notify 1
 ## 5. 本地构建镜像
 
 ```bash
-docker build --build-arg VERSION=3.3.0 -t jav-code-purifier:3.3.0 .
-docker run --rm jav-code-purifier:3.3.0 javpurifier --version
+docker build --build-arg VERSION=3.3.1 -t jav-code-purifier:3.3.1 .
+docker run --rm jav-code-purifier:3.3.1 javpurifier --version
 ```
 
 `docker-compose.yml` 同时提供 `image` 与 `build`：本机已有镜像或 `docker compose pull` 后直接使用镜像；没有镜像时 `docker compose up -d --build` 会从当前源码构建。GitHub Actions 的 [docker.yml](../.github/workflows/docker.yml) 会在 `v*` 标签推送时构建并发布 `linux/amd64` + `linux/arm64` 镜像；也可以在 Actions 页面手动指定版本号触发。

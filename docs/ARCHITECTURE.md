@@ -182,9 +182,11 @@ POST /api/sync/mappings {source_path, target_path, settle_seconds, auto_sync, en
 
 POST /api/sync/mappings/<id>/plan
   → 源快照 + 目标快照（含 symlink 类型，不跟随）
-  → 普通文件复制、视频 → .strm（内容 = 源绝对路径）
+  → 普通元数据按 size + mtime 快速判断是否已是最新，不读取整个已有目标库
+  → 视频 → .strm（内容 = 源绝对路径，逐字节比较）
   → 不覆盖直接删除：冲突项 / 目标多余项都规划进 .purifier-sync-trash
   → 空源且目标非空 → empty_source_blocked=true
+  → 只读扫描不持有写操作锁；状态接口与 watcher 可继续响应
 
 POST /api/sync/mappings/<id>/run
   → 重新生成计划（不信任预览）

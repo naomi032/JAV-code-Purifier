@@ -8,7 +8,7 @@ mkdirSync(outDir, { recursive: true });
 
 const options = { clean_prefix: true, remove_hhb: true, pad_digits: true, clean_decorations: true };
 const boot = {
-  app: 'JAV Code Purifier', version: '3.3.0', data_dir: 'C:/Users/Administrator/AppData/Local/JAVCodePurifier',
+  app: 'JAV Code Purifier', version: '3.3.1', data_dir: 'C:/Users/Administrator/AppData/Local/JAVCodePurifier',
   db_path: 'C:/Users/Administrator/AppData/Local/JAVCodePurifier/purifier.db',
 };
 function makeState(patch = {}) {

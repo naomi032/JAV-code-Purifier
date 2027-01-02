@@ -1,6 +1,6 @@
 FROM python:3.12-slim-bookworm
 
-ARG VERSION=3.3.0
+ARG VERSION=3.3.1
 
 LABEL org.opencontainers.image.title="JAV Code Purifier" \
       org.opencontainers.image.description="Local-first media filename organizer, WebUI, CLI and MDCx .strm sync" \

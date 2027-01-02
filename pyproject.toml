@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jav-code-purifier"
-version = "3.3.0"
+version = "3.3.1"
 description = "本地优先的媒体文件名整理器，提供 WebUI、PyQt5 原生桌面 GUI 与 CLI。"
 readme = "README.md"
 requires-python = ">=3.9"

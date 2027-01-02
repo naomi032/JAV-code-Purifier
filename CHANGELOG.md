@@ -2,6 +2,23 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本遵循语义化版本。
 
+## [3.3.1] — 2027-01-02
+
+### Fixed
+
+- **首次同步计划在大库上长时间卡住**：旧实现会为每个已存在的目标元数据文件同时读取源端和目标端并计算 SHA-256；当源在 CloudDrive、目标已有大型 `.strm` 库时，点击「预览并同步」会数分钟不返回，并一直占住同步锁。现在普通元数据使用「大小 + mtime」快速比较：目标大小一致且 mtime 不早于源时视为未变化，否则计划更新；`.strm` 仍逐字节比对。已有目标库不再因首次预览被整库读取或强制重写，源文件更新后仍会正常复制。
+- **只读预览阻塞状态接口**：`SyncService.plan()` 扫描期间不再持有写操作锁，`/api/sync/state` 与后台 watcher 可继续响应；真正执行同步时仍重新生成计划并在锁内串行应用。
+- **同大小更新漏检**：新增测试验证源元数据文件大小不变但 mtime 更新时会被识别为更新并复制到目标。
+
+### Changed
+
+- **发布版本升至 3.3.1**：重新构建 Windows 桌面 GUI / WebUI / CLI 资源与 `linux/amd64`、`linux/arm64` Docker 镜像，发布 `ghcr.io/naomi032/jav-code-purifier:3.3.1` 与 `:latest`。
+
+### Tests
+
+- 标准库测试增至 **135 项**：新增同大小元数据按更新 mtime 检测的同步测试，以及只读计划扫描期间状态读取不被阻塞的并发测试。
+- 视图冒烟保持 **56 种**状态。
+
 ## [3.3.0] — 2027-01-02
 
 ### Added
@@ -188,6 +205,7 @@
 - 旧版历史不可撤销；行为差异见 [docs/MIGRATION.md](docs/MIGRATION.md)。
 
 [3.3.0]: https://github.com/naomi032/JAV-code-Purifier/releases/tag/v3.3.0
+[3.3.1]: https://github.com/naomi032/JAV-code-Purifier/releases/tag/v3.3.1
 [3.2.0]: https://github.com/naomi032/JAV-code-Purifier/releases/tag/v3.2.0
 [3.1.1]: https://github.com/naomi032/JAV-code-Purifier/releases/tag/v3.1.1
 [3.1.0]: https://github.com/naomi032/JAV-code-Purifier/releases/tag/v3.1.0

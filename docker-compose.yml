@@ -1,10 +1,10 @@
 services:
   jav-purifier:
-    image: ghcr.io/naomi032/jav-code-purifier:3.3.0
+    image: ghcr.io/naomi032/jav-code-purifier:3.3.1
     build:
       context: .
       args:
-        VERSION: "3.3.0"
+        VERSION: "3.3.1"
     container_name: jav-code-purifier
     restart: unless-stopped
     ports:
